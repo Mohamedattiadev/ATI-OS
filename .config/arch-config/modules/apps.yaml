@@ -8,6 +8,11 @@ packages:
   - qutebrowser
   - obsidian
   - telegram-desktop
+  # Optional dep of telegram-desktop: its embedded webview. Without it,
+  # bot menu buttons / Web Apps, login-via-webview, Instant View and
+  # payment flows fail with "you can't open this menu with your current
+  # system configuration. Please install WebKitGTK".
+  - webkit2gtk-4.1
   - vlc
   - zathura
   - zathura-pdf-poppler
@@ -29,12 +34,12 @@ packages:
   # rofi-pass drives pass(1) against ~/.password-store. The Mod+p p
   # binding it served was a duplicate that could never fire, and no
   # password store exists on this machine; passwords go through
-  # rofi_pass -> Vaultwarden instead. Kept declared only because pass
+  # ati-pass -> Vaultwarden instead. Kept declared only because pass
   # itself is still useful standalone -- drop both if you never use it.
   - rofi-pass
   # Password manager. Vaultwarden speaks the Bitwarden API, so the
   # official Bitwarden phone apps sync against it -- no bespoke mobile
-  # client. rbw is the Rust CLI that the rofi_pass picker (Mod+p p)
+  # client. rbw is the Rust CLI that the ati-pass picker (Mod+p p)
   # reads through; vaultwarden-web is only needed to create and manage
   # the account from a browser.
   - vaultwarden
@@ -54,9 +59,29 @@ packages:
   - mission-center
   - maim
   - satty
+  - hyprpicker  # trigger.capture.color in ati-menu.json -- Hyprland's own
+                # color picker, toggled with `pkill hyprpicker || hyprpicker -a`
+  - zbar        # trigger.capture.qr in ati-menu.json -- provides zbarimg,
+                # decodes a screen-region QR code (ati-capture-qr)
+  # Wayland-native live screen annotation (Hyprland's $mod SHIFT W,
+  # binds.conf) — replaces gromit-mpx there. gromit is X11-native, proxied
+  # through XWayland-rootless under Hyprland, and its pointer grab does
+  # not reach native Wayland surfaces (measured, not theorised — see
+  # PROMPT-NEXT.md). Still declared in wm.yaml for the qtile/X11 session,
+  # where it is genuinely native and has no such problem. AUR
+  # (`wayscriber-bin`, prebuilt); no separate marker needed, same as
+  # picom-ftlabs-git elsewhere in this repo — the installer resolves
+  # AUR names the same as official ones from this flat list.
+  - wayscriber-bin
   - mpv
   - ark
   - imv
+  # KEPT FOR `qalc`, NOT FOR THE GUI. The Hyprland session's calculator is
+  # an island panel (quickshell tide-island-fork, CalculatorLayer.qml)
+  # driving libqalculate's CLI, which this package pulls in; the GTK app
+  # it is named after is no longer bound to anything there, because it
+  # cannot follow theme-apply and had to be launched with a hardcoded
+  # GTK_THEME. The qtile session still uses the GUI.
   - qalculate-gtk
   - piper
   - eww
@@ -81,8 +106,8 @@ packages:
   - chromium        # qtile pins it to group 6 alongside chrome; also the
                     # fallback that packs the browser-theme .crx when
                     # google-chrome isn't installed
-  # zenity: was rofi_ilovepdf's file picker. It browses with rofi now, so
+  # zenity: was ati-ilovepdf's file picker. It browses with rofi now, so
   # this is no longer a dependency of it -- kept as a general GTK dialog
   # tool, not because anything here still calls it.
   - zenity
-  - libreoffice-fresh   # rofi_ilovepdf doc->pdf conversion
+  - libreoffice-fresh   # ati-ilovepdf doc->pdf conversion

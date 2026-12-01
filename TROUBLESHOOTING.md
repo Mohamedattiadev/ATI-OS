@@ -15,7 +15,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   with key-hashed id) and neither activates.
 - **Fix (permanent, one-time):** enterprise policy force-install from a
   local `updates.xml`. `install.sh` step 23b does this: generates
-  `.pem`, extracts public key into `browser-theme.key` (wal-precompile
+  `.pem`, extracts public key into `browser-theme.key` (ati-wal-precompile
   embeds it as `key` field in `manifest.json` so unpacked + packed ids
   match), packs `.crx`, writes updates.xml, sudo-installs
   `/etc/opt/chrome/policies/managed/wal-theme.json` +
@@ -147,7 +147,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 - **Root cause:** cache miss triggered legacy live-wal path which lacks
   eww/qb regen.
 - **Fix:** `theme-apply wal` now runs
-  `wal-precompile --only <basename> --force` on cache miss before
+  `ati-wal-precompile --only <basename> --force` on cache miss before
   writing consumer files.
 
 ### Picking a new wallpaper doesn't retheme anything (pcmanfm/qb/eww/popups all stay stale)
@@ -157,7 +157,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   whatever colors it had before, as if `theme-apply` never ran.
 - **Root cause:** both `WallpaperPopup.apply_wallpaper()` and
   `dm-setbg`'s `reapply_wal()` (both copies —
-  `AtiScriptsV1/dm-setbg` and `dmscripts/scripts/dm-setbg`) only
+  `AtiScriptsV1/theme/ati-dm-setbg` and `dmscripts/scripts/dm-setbg`) only
   called `theme-apply wal` if `~/.cache/qtile/theme_mode` was
   *already* `wal`. If you were on any preset (doomone, dracula, ...)
   and picked a new wallpaper, nothing retheme'd — the check silently
@@ -186,18 +186,18 @@ subsystem. Each entry: **symptom → root cause → fix**.
   `gen_qb_css`'s `--accent: {green}`) so qb's native chrome and its
   homepage always agree.
 
-### Concurrent theme-apply races
+### Concurrent ati-theme-apply races
 - **Symptom:** partial consumer writes, half-tinted UI after rapid
   wallpaper switches / keybind spam.
 - **Fix:** `flock -n` on `~/.cache/qtile/.theme-apply.lock`; second
   caller drops silently with a notify-send.
 
-### `theme-apply` fails during install, before you've ever run `startx`
+### `ati-theme-apply` fails during install, before you've ever run `startx`
 - **Symptom:** wizard's `themes` step fails with
   `Failed to show notification: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable`,
-  even though `wal-precompile` above it clearly finished (all
+  even though `ati-wal-precompile` above it clearly finished (all
   wallpapers processed, report written).
-- **Root cause:** `theme-apply` runs under `set -euo pipefail` and
+- **Root cause:** `ati-theme-apply` runs under `set -euo pipefail` and
   ends with an unconditional `notify-send`. On a bare TTY — which is
   exactly where the installer runs before your first `startx` — there
   is no notification daemon (`dunst`) or D-Bus session for it to talk
@@ -242,7 +242,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 
 ### Every rofi menu stops opening after a wallpaper change, and the theme switch said it worked
 - **Symptom:** switch wallpaper, and afterwards nothing bound to rofi
-  responds — the launcher, `rofi-kill`, the power menu, every
+  responds — the launcher, `ati-kill`, the power menu, every
   confirmation dialog. The keys do nothing at all, as if they were never
   bound. `theme-apply` reported success.
 - **Root cause:** the legacy (no-precompile) path in `theme-apply` builds
@@ -291,7 +291,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 
 ### Changing the wallpaper silently replaces the active preset theme
 - **Symptom:** on `gruvbox` (or any preset), picking a new wallpaper —
-  via the qtile wallpaper popup, `dm-setbg`, or the dmscripts
+  via the qtile wallpaper popup, `ati-dm-setbg`, or the dmscripts
   `dm-setbg` — swapped the desktop image *and* repainted kitty, rofi,
   dunst, GTK, qutebrowser and the qtile bar into a wallpaper-derived
   palette. `~/.cache/qtile/theme_mode` flipped to `wal` and the preset
@@ -306,7 +306,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 - **Fix:** gate the `theme-apply wal` call on
   `~/.cache/qtile/theme_mode` already being `wal`, in all three
   setters:
-  - `.config/AtiScriptsV1/dm-setbg` (`setbg()`)
+  - `.config/AtiScriptsV1/theme/ati-dm-setbg` (`setbg()`)
   - `.config/dmscripts/scripts/dm-setbg` (`reapply_wal()`)
   - `.config/qtile/popups/WallpaperPopup.py` (`apply_wallpaper()`, via
     the new `current_theme_mode()` helper in `popups/_wal_colors.py`)
@@ -358,7 +358,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 - **Symptom:** on a fresh install, the qtile bar, every qtile popup and
   the notifications come up in a wrong-looking proportional face, and
   every column that was supposed to line up is ragged — the cheatsheet
-  key columns, the wifi/bluetooth rows, `rofi_docs`. Nothing errors and
+  key columns, the wifi/bluetooth rows, `ati-docs`. Nothing errors and
   no log line mentions fonts. It reads like the layout code is broken.
 - **Root cause:** **fontconfig never errors on a missing family.** It
   substitutes, silently, and on this system `fc-match` answers Noto Sans
@@ -492,7 +492,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 - **Knock-on:** the UI font is now *proportional*, so any notification
   body that aligns columns with padded spaces renders ragged. Wrap just
   that block in `<tt>` (pango monospace) rather than reverting the font —
-  see `disk_notify`. Requires `markup = full`, which is set globally.
+  see `ati-disk-notify`. Requires `markup = full`, which is set globally.
   Fixed-width `-----` separators are fine (they actually stopped wrapping
   onto a second line, since `Sans` is narrower than the old mono face).
 
@@ -694,11 +694,11 @@ subsystem. Each entry: **symptom → root cause → fix**.
 - **Fix:** bare URLs are first-class now and get a title derived from the
   URL itself. Retitling one promotes it to the markdown form.
 
-### Wallpaper picker (dm-setbg) lists nothing
+### Wallpaper picker (ati-dm-setbg) lists nothing
 - **Symptom:** empty menu, while every other wallpaper tool works fine.
 - **Root cause:** `setbg_dir="$HOME/Pictures/Wallpaper"` — singular. The
   directory is `~/Pictures/Wallpapers`, which is what the `wallpapers`
-  module clones into and what `wal-precompile` and `wal-audit` read.
+  module clones into and what `ati-wal-precompile` and `ati-wal-audit` read.
 - **Fix:** corrected to the plural. The menu lists 363 wallpapers now.
 
 ### dm-documents: "file not found" for some PDFs but not others
@@ -714,7 +714,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   recomputed from it. Abbreviations are cosmetic only.
 
 ### rbw entries created with an empty password
-- **Symptom:** an entry added from `rofi_pass` exists with the right name
+- **Symptom:** an entry added from `ati-pass` exists with the right name
   and username, but `rbw get` answers *"entry had no password"*.
 - **Root cause:** `rbw add --help` says the password comes from `$EDITOR`.
   That is only true when **stdin is a terminal**. Given a pipe or a
@@ -734,12 +734,12 @@ subsystem. Each entry: **symptom → root cause → fix**.
   name *and* username, and from then on any name-based lookup is
   ambiguous. Trivial to hit while retrying a failed add.
 - **Fix:** address entries by **UUID**, which every rbw `NEEDLE` accepts:
-  `rbw ls --fields id,name,user`. `rofi_pass` now stores the id as the
+  `rbw ls --fields id,name,user`. `ati-pass` now stores the id as the
   first field of every row and uses it for get, code, edit and remove —
   name+user is display text only. To clear existing duplicates, remove
   them by id.
 
-### Pressing Enter in rofi_pass does nothing at all
+### Pressing Enter in ati-pass does nothing at all
 - **Symptom:** the picker opens, entries are listed, Enter closes it and
   nothing is copied. No error, no notification, empty clipboard.
 - **Root cause:** `copy_to_clipboard()` in `rofi_common.sh` tested
@@ -782,7 +782,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   reference it with `EnvironmentFile=` from the drop-in, so it is read
   last and wins.
 
-### rofi-kill takes 10-18 seconds to open
+### ati-kill takes 10-18 seconds to open
 - **Symptom:** Alt+Q (kill picker) freezes before menu appears.
 - **Root cause:** bash `while read` loop iterating 280+ processes with
   6 subshells per iteration. Rofi cannot show its window until stdin
@@ -791,7 +791,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   ppid map (`P\t`), and ps rows (`R\t`) into one stream; awk builds
   in-memory lookups and emits pango rows in one pass. New total: <200ms.
 
-### rofi-kill vertical dividers misaligned
+### ati-kill vertical dividers misaligned
 - **Symptom:** `│` between columns shifts left on some rows.
 - **Root cause:** rofi's base font is **proportional** (Noto Sans CJK KR
   — see `base.rasi`, it is deliberate). Different glyph widths in the
@@ -805,16 +805,16 @@ subsystem. Each entry: **symptom → root cause → fix**.
   the base proportional font so rofi UI stays consistent with other
   menus.
 
-### rofi_common.sh not found when running rofi-kill
+### rofi_common.sh not found when running ati-kill
 - **Symptom:** `rofi_common.sh: No such file or directory`.
-- **Root cause:** stale copy of `rofi-kill` in `~/.local/bin` without
+- **Root cause:** stale copy of `ati-kill` in `~/.local/bin` without
   its sibling `rofi_common.sh`. `~/.local/bin` precedes `/usr/local/bin`
   in `$PATH`, so the broken one wins.
-- **Fix:** remove `~/.local/bin/rofi-kill` (installer uses
+- **Fix:** remove `~/.local/bin/ati-kill` (installer uses
   `/usr/local/bin` which has the sibling). Or copy `rofi_common.sh`
   alongside every rofi-* script you place in `~/.local/bin`.
 
-### rofi-kill kill did not actually kill the process
+### ati-kill kill did not actually kill the process
 - **Symptom:** confirmed kill, target process still running afterwards.
 - **Root cause:** `kill -15` (SIGTERM) is a request — trap-immune
   processes (own SIGTERM handler, zombie state, uninterruptible sleep)
@@ -824,13 +824,13 @@ subsystem. Each entry: **symptom → root cause → fix**.
   reports success if `kill -0` fails. Alt+k skips grace and goes
   straight to SIGKILL. Both call the same helper for consistency.
 
-### rofi-kill confirm defaults to No — friction on every kill
+### ati-kill confirm defaults to No — friction on every kill
 - **Symptom:** Enter on process → arrow-down → Enter again.
 - **Fix:** confirm defaults to Yes (single Enter confirms). Escape
   cancels. Users triggered the action intentionally; accidental
   double-Enter from the caller is rare.
 
-### rofi-kill kills without asking Yes/No
+### ati-kill kills without asking Yes/No
 - **Symptom:** hit Enter on a process, it dies immediately, no confirm.
 - **Root cause:** `rofi_confirm` inherited the caller's `ROFI_THEME`
   (kill-large.rasi is huge). `-theme-str` overrides could not fully
@@ -841,7 +841,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   compact popup renders centered regardless of caller theme. Default
   `-selected-row 0` = No so accidental Enter cancels safely.
 
-### Bash syntax error inside rofi-kill from an apostrophe
+### Bash syntax error inside ati-kill from an apostrophe
 - **Symptom:** script fails to launch, `bash -n` reports "syntax
   error near unexpected token" inside the awk block.
 - **Root cause:** an apostrophe (`don't`) in a comment inside the
@@ -849,7 +849,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   quote inside single-quoted `awk '...'` must be paired.
 - **Fix:** rephrase without apostrophes (`do not`, `does not`).
 
-### Screenshot picker (dm-satty / dm-maim) fails before the menu even shows
+### Screenshot picker (ati-satty / dm-maim) fails before the menu even shows
 - **Symptom:** invoking the screenshot rofi menu does nothing /
   errors immediately, before you even get to pick a mode.
 - **Root cause:** monitor detection used
@@ -861,10 +861,10 @@ subsystem. Each entry: **symptom → root cause → fix**.
   not preceded by valid subpattern`. Under `set -euo pipefail` that
   kills the script before it can prompt for anything.
 - **Fix:** escape it — `awk '/\+/ {...}'`. Fixed in both
-  `AtiScriptsV1/dm-satty` and the sibling `dmscripts/scripts/dm-maim`
+  `AtiScriptsV1/capture/ati-satty` and the sibling `dmscripts/scripts/dm-maim`
   (same copy-pasted line, same bug, in both places).
 
-### rofi_ilovepdf silently does nothing (missing zenity / libreoffice)
+### ati-ilovepdf silently does nothing (missing zenity / libreoffice)
 - **Symptom:** the ilovepdf rofi menu never opens a file picker, or
   document→PDF conversion never happens.
 - **Root cause:** `zenity` (file picker) and `libreoffice-fresh` (doc
@@ -875,7 +875,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 ### Every confirmation dialog answers "cancel" by itself — on a second account
 - **Symptom:** on a machine with more than one user, one account's rofi
   Yes/No confirms work and another account's never appear at all.
-  `rofi-kill` asks nothing and kills nothing; the confirms in `dm-setbg`
+  `ati-kill` asks nothing and kills nothing; the confirms in `dm-setbg`
   and friends do nothing. Every action behaves exactly as though you had
   pressed Escape.
 - **Root cause:** `rofi_common.sh`'s `rofi_confirm` sent rofi's stderr to
@@ -891,7 +891,8 @@ subsystem. Each entry: **symptom → root cause → fix**.
   `$XDG_RUNTIME_DIR` (already per-user and mode 700), falling back to
   `/tmp/rofi-$(id -u)` for sessions that do not set it. `GEMINI_LOG` moved
   with it.
-- **Same class, same fix:** `voice_dictate` and `voice_dictate_live` used
+- **Same class, same fix:** `ati-voice-dictate` and `ati-voice-dictate-live`
+  (named `voice_dictate`/`voice_dictate_live` at the time) used
   fixed `/tmp/voice_dictate*` directories, whose `mkdir -p` failed against
   the first user's copy — and under `set -e` that ended the run before any
   of the "missing binary" feedback was ever reached. Both also called the
@@ -901,7 +902,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   `WORK_DIR` now.
 
 ### Webcam recording ignores the resolution you picked, or records the wrong device
-- **Symptom:** `dm-recordV2` offers "Webcam (low-res) 640x480" and
+- **Symptom:** `ati-record` offers "Webcam (low-res) 640x480" and
   "Webcam (HD) 1920x1080" and both produce a file at whatever the camera
   felt like — the two menu entries are indistinguishable. On other
   machines it is louder: the recording never starts and ffmpeg says
@@ -1289,7 +1290,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
     compact; the full breakdown is still one click away.
   The click-tooltip (`_disk_parts_text`, wired via
   `_make_tooltip_dynamic`) continues to list every mounted filesystem
-  on hover, and the click handler (`disk_notify`) was rewritten the
+  on hover, and the click handler (`ati-disk-notify`) was rewritten the
   same way: compares `df --output=source` for `/` vs `/home` and
   shows a TOTAL/USED/FREE notification block for both when they're
   separate partitions, or just one block when they're not.
@@ -1381,13 +1382,13 @@ subsystem. Each entry: **symptom → root cause → fix**.
   (both in `step_xinit`'s heredoc in `wizard.sh`, and the live
   `~/.xinitrc`), right after the `picom` autostart block.
 
-### `copyq_rofi` shows no clipboard history
+### `ati-copyq-rofi` shows no clipboard history
 - **Symptom:** the copyq rofi picker opens but there's nothing to
   pick — no history at all, even after copying things.
 - **Root cause:** `copyq` was never autostarted anywhere. Its
   background server is what actually monitors and records clipboard
   changes; without it running continuously, there's nothing for
-  `copyq_rofi`'s `copyq eval` calls to query.
+  `ati-copyq-rofi`'s `copyq eval` calls to query.
 - **Fix:** added `command -v copyq >/dev/null 2>&1 && copyq
   --start-server &` to the same `.xinitrc` autostart block.
   `--start-server` runs it headless (tracks clipboard, tray icon) —
@@ -1432,10 +1433,14 @@ subsystem. Each entry: **symptom → root cause → fix**.
   `keycode 66 = Alt_L Caps_Lock Alt_L Caps_Lock` line above is the fix
   they will need again.
 
-### `adhkar` reminders behave oddly / bash-isms silently misfire
-- **Symptom:** the `adhkar` notifier autostarted by `autostart.sh` runs,
-  but anything bash-specific in it is unreliable. No error is printed
-  anywhere you would look.
+### `ati-adhkar` reminders behave oddly / bash-isms silently misfire
+- **Symptom:** the `ati-adhkar` notifier runs, but anything bash-specific in
+  it is unreliable. No error is printed anywhere you would look.
+- **Where it lives now:** `plugins/adhkar/bin/ati-adhkar` — it became a
+  plugin in ARCHITECTURE.md Phase 4 and is started as
+  `ati-plugin-adhkar.service`, not by an autostart line. `systemctl --user
+  status ati-plugin-adhkar.service` is where its output goes now, which is
+  itself most of the fix for "no error is printed anywhere you would look".
 - **Root cause:** the file began with a **blank line before `#!/bin/bash`**.
   A shebang is only honoured on byte 0 of the file; with a leading
   newline the kernel returns `ENOEXEC`, and the parent shell falls back
@@ -1765,7 +1770,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   `~/.local/share/hintium` and symlinks its entry points.
 - **Fix:** `shutil.which("hintium-hint")` first, with the checkout path
   kept only as a fallback — the same which-then-fall-back shape
-  `_rescale_then_restart` already uses for ui-scale — *and* a wizard
+  `_rescale_then_restart` already uses for ati-ui-scale — *and* a wizard
   module that makes `which()` succeed.
 - **Check it:** `hintium --doctor`. It verifies every library, typelib
   and browser flag, and prints the command to fix whatever is missing.
@@ -1888,7 +1893,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 ## Voice dictation
 
 ### Mic sounds/transcribes like distorted noise, or dictation randomly gets much worse than a previous session
-- **Symptom:** `voice_dictate`/`voice_dictate_live` transcribe garbage, or
+- **Symptom:** `ati-voice-dictate`/`ati-voice-dictate-live` transcribe garbage, or
   transcription quality visibly regresses between sessions with nothing
   else changed. A raw capture (`arecord -f S16_LE -r 48000 -c 2 test.wav`,
   played back or checked with `sox test.wav -n stat`) shows amplitude
@@ -1918,7 +1923,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   kill -INT "$PID"; wait "$PID"` instead — SIGINT gives it a chance to
   close the file properly.
 
-### `voice_dictate` (batch dictation) or any `whisper-cli` call feels much slower than it should
+### `ati-voice-dictate` (batch dictation) or any `whisper-cli` call feels much slower than it should
 - **Symptom:** transcribing even a few seconds of audio takes 10+
   seconds. `whisper-cli ... 2>&1 | grep 'encode time'` shows several
   seconds to tens of seconds for a short clip.
@@ -1929,7 +1934,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   the identical source/model — a ~13x slowdown, present in every binary
   the package ships (`whisper-cli`, `whisper-server`, ...). It also
   doesn't build `whisper-stream` at all (needs `-DWHISPER_SDL2=ON`,
-  which the `PKGBUILD` doesn't pass), which `voice_dictate_live` depends
+  which the `PKGBUILD` doesn't pass), which `ati-voice-dictate-live` depends
   on.
 - **Fix:** the wizard's `whisper-fast` module builds Release binaries
   from the same AUR-cached source and shadows the slow system ones via
@@ -1940,7 +1945,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
 - **Verify it actually took:** `ldd $(which whisper-cli)` should resolve
   to `/usr/local/lib/whisper-cpp/*`, not `/usr/lib/*`.
 
-### `voice_dictate_live` (live dictation) prints/types things you never said
+### `ati-voice-dictate-live` (live dictation) prints/types things you never said
 - **Symptom:** repeated phrases ("I'm sorry about the other one." several
   times in a row), stray `[BLANK_AUDIO]`/`[inaudible]`/`*singing*` tags,
   or a whole sentence duplicated back-to-back.
@@ -1951,7 +1956,7 @@ subsystem. Each entry: **symptom → root cause → fix**.
   and prints that as a new block; greedy decoding on longer/messier audio
   is also prone to genuine repetition-loop hallucinations. Typing each
   block verbatim (the obvious approach) surfaces all of this directly.
-- **Fix:** already handled by `voice_dictate_live_typer.py` (word-level
+- **Fix:** already handled by `ati-voice-dictate-live-typer.py` (word-level
   append-only diffing against the previous block, bracket/asterisk tag
   stripping, a repetition-loop collapse pass, `-bs 3` beam search instead
   of greedy decoding) — nothing to do unless a *new* shape of this shows
@@ -2674,7 +2679,7 @@ should come up cleanly.
   **folds** it into the user's existing `~/.claude` instead of skipping
   it, mixing repo state into global config.
 - **Fix:** the root prose and `.claude` are in `.stow-local-ignore` now.
-  Nothing ever read those files from `$HOME` anyway — `rofi_docs` opens
+  Nothing ever read those files from `$HOME` anyway — `ati-docs` opens
   them out of `$DOTFILES`. `stow_script.sh` also folds
   `.stow-local-ignore`'s entries into its own backup ignore list, so it
   cannot "back up" (i.e. move) a file stow was never going to link in the
@@ -2880,6 +2885,48 @@ that fix has been reverted — see the entry above.
   different username that target does not exist, so systemd saw a broken
   symlink and the unit was never wanted by anything — no error, no unit,
   no mic tuning. It is a relative `../fix-mic-gain.service` now.
+
+---
+
+## Hyprland / Quickshell
+
+### A bar feature that is plainly in the QML is missing from the running bar (e.g. "the systray disappeared")
+- **Symptom:** something the config clearly defines is simply not on the
+  bar. No error, nothing in the instance log but a cheerful
+  `INFO: Configuration Loaded`. Restarting the *PC* appears not to fix it
+  — usually because the PC was never actually restarted; check
+  `uptime` before believing a reboot happened, since a Hyprland session
+  that survived carries the stale process with it.
+- **Root cause:** Quickshell re-checks its config only when a file event
+  reaches it, and events that arrive **while a reload is already running**
+  are dropped rather than queued. One editor save touching two files is
+  enough. From the topbar's own log on 2026-08-30:
+
+      03:00:04.302  INFO: Reloading configuration...
+      03:00:04.372                                    <- BarTheme.qml written
+      03:00:06.692  INFO: Configuration Loaded
+      (nothing for the next twelve hours)
+
+  The reload started 70 ms before the second file landed, read the tree
+  mid-write, and never looked again. The system tray had been added at
+  03:03; the process had never once had it compiled in.
+- **How to confirm in one command:** compare the LIVE surface against the
+  file rather than trusting the file. `qs ipc --pid <pid> show` lists the
+  `IpcHandler` functions the instance *actually* has. If the file defines
+  one it does not list, it is stale:
+
+      $ qs ipc --pid 1845982 show | grep toggleSystemTray   # nothing
+      $ grep -c 'function toggleSystemTray' redesign-e-final.qml   # 1
+
+- **Fix, immediately:** `touch` the entry file. That is not a brute-force
+  restart — Quickshell reloads on a *content* difference, so a touch is a
+  "go and re-check against disk" that reloads iff the instance is stale,
+  and does nothing at all when it is current (measured both ways).
+- **Fix, permanently:** `hypr/scripts/qs-reload-guard.sh`, started from
+  `autostart.conf`. It debounces writes and re-checks every instance ~1 s
+  after a batch settles, plus a 60 s heartbeat for events inotify never
+  delivered at all. Note a git hook would **not** have caught this one:
+  the write that lost the tray was an editor batch, not a git operation.
 
 ---
 
@@ -3298,14 +3345,14 @@ something the dotfiles should decide.
   notifications. Also made an edited watcher script look like it had not
   changed at all, since old copies were still running.
 - **Root cause:** `autostart.sh` runs again on **every qtile restart**,
-  and `keyboard_layout_watcher`, `adhkar` and `battery-events` were
+  and `ati-keyboard-layout-watcher`, `ati-adhkar` and `battery-events` were
   started with no guard — unlike the python daemons directly below them,
   which all use `pgrep … ||`. Every restart therefore left another copy
   running. Three keyboard watchers and six `battery-events` processes
   were live before this was noticed.
 - **Fix:** the same `pgrep -f '<name>$' >/dev/null || <name> &` guard on
   all three.
-- **Check for it:** `pgrep -cf 'keyboard_layout_watcher$'` — anything
+- **Check for it:** `pgrep -cf 'ati-keyboard-layout-watcher$'` — anything
   above 1 means duplicates. Same for any other `while true` script.
 - **Gotcha when editing a watcher:** the running process keeps executing
   the *old* file. Restart it (`pkill -f '<name>$'` then relaunch) or the
@@ -3313,8 +3360,8 @@ something the dotfiles should decide.
   look broken when it was already correct.
 - **Notification dedup:** repeat popups from the same source carry
   `-h string:x-dunst-stack-tag:<tag>` so a new one replaces the previous
-  instead of stacking. Used by `keyboard_layout_watcher`,
-  `battery_notify` and `clock_popup`. It only dedups within one sender —
+  instead of stacking. Used by `ati-keyboard-layout-watcher`,
+  `ati-battery-notify` and `clock_popup`. It only dedups within one sender —
   it cannot save you from duplicate daemons.
 
 ### A stray drag reorders the workspace icons and apps open in the wrong group
@@ -3346,7 +3393,7 @@ something the dotfiles should decide.
 - Was an inline `notify-send "Battery Status" "$(acpi | cut -d, -f2-)"`
   in `config.py`, printing a raw fragment like `" 100%"` — leading space,
   no context, no sense of whether the number is good or bad. Now
-  `AtiScriptsV1/battery_notify`, matching `disk_notify`: percentage, a
+  `AtiScriptsV1/system/ati-battery-notify`, matching `ati-disk-notify`: percentage, a
   bar coloured by level, charge state and an ETA.
 - **Reads sysfs directly** (`/sys/class/power_supply/BAT*`) instead of
   parsing `acpi(1)` — no extra package, and no locale-dependent text to
@@ -3364,7 +3411,7 @@ something the dotfiles should decide.
 
 ### The TODOS note stops reaching the phone
 
-`simplenote_push` mirrors `~/<USER>TODOS/TODOS.md` into a single Simplenote
+`ati-simplenote-push` mirrors `~/<USER>TODOS/TODOS.md` into a single Simplenote
 note on every write (a `BufWritePost` autocmd in
 `nvim/lua/config/autocmds.lua`, so `:w`, `:wa`, `:wq`, `:wqa` and `:x` all
 count). It is **deliberately silent**: it exits 0 on every failure, because a
@@ -3372,7 +3419,7 @@ dropped wifi connection must never break `:w`.
 
 - **Where the failure actually shows up:** `~/.local/state/simplenote-push/push.log`.
   Nothing surfaces inside nvim, by design.
-- **Test by hand:** `~/.config/AtiScriptsV1/simplenote_push` — silence means
+- **Test by hand:** `~/.config/AtiScriptsV1/notes/ati-simplenote-push` — silence means
   it worked.
 
 ### Edits made on the phone do not appear on the PC
@@ -3380,7 +3427,7 @@ dropped wifi connection must never break `:w`.
 - **How the two directions differ:** the desktop pushes on every write
   (`BufWritePost`), but the phone has no way to notify anything — so the
   pull is triggered by **opening the window**. `Mod+Shift+S` runs
-  `simplenote_push --pull` before showing it.
+  `ati-simplenote-push --pull` before showing it.
 - **Why it can take a second:** the pull is fired with `qtile.spawn()` and
   deliberately **not** waited on. qtile's event loop is single-threaded and
   the script allows itself 15s on a stalled connection — blocking would
@@ -3585,7 +3632,7 @@ before a single file is written. Refuses under 3G free on `/`.
   you. A pacman hook has no wrapper to bypass and no third-party format
   to drift.
 - Installed by wizard module `pacman-guard`. The script itself
-  (`AtiScriptsV1/pacman-preflight`) is symlinked by `ati-scripts`, so
+  (`AtiScriptsV1/update/pacman-preflight`) is symlinked by `ati-scripts`, so
   `pacman-guard` must run **after** it in `MOD_ORDER`.
 
 **2. dcli pre_update — `arch-config/scripts/pre-update.sh`**
@@ -3597,7 +3644,7 @@ pacman cache, high-impact packages.
 **3. dcli post_update — `arch-config/scripts/post-update.sh`**
 Runs after. Scans AUR packages for unresolved libraries, and on a hit
 pushes the exact `yay -S --rebuild …` command to a dunst popup **and the
-clipboard** via `post-update-notify`, because a fix you must retype from
+clipboard** via `ati-post-update-notify`, because a fix you must retype from
 scrollback is a fix that does not get applied. Also flags kernel
 mismatch (reboot) and new `.pacnew` files.
 
@@ -3804,7 +3851,7 @@ ping -c 8 <phone-ip>
 
 Anything over ~20ms average, or with double-digit jitter, is felt
 immediately: it is already a frame or two of delay before a single pixel
-is encoded. **Plug in a USB cable** — `phone_screen` prefers it
+is encoded. **Plug in a USB cable** — `ati-phone-screen` prefers it
 automatically and raises the quality ceiling when it gets one.
 
 scrcpy decodes in *software*; there is no hardware-decode option in
@@ -3829,7 +3876,7 @@ shell keeps the old set no matter what `/etc/group` now says.
 
 The wireless port changes on every phone reboot. That is handled — the
 script re-reads it from mDNS each run. What is *not* automatic is a stale
-`offline` entry left behind by the old port; `phone_screen` prunes those
+`offline` entry left behind by the old port; `ati-phone-screen` prunes those
 on every run, but by hand it is `adb disconnect`.
 
 A stale entry matters because scrcpy aborts outright when `adb devices`

@@ -1,5 +1,8 @@
+import colorsys
+import json
 import os
 import random
+import re
 import threading
 import subprocess
 from qtile_extras.popup import PopupRelativeLayout, PopupText, PopupImage
@@ -109,11 +112,23 @@ def load_images():
     if not os.path.isdir(WALLPAPER_DIR):
         return []
     os.makedirs(CACHE_THUMBS, exist_ok=True)
-    return sorted(
-        os.path.join(WALLPAPER_DIR, f)
-        for f in os.listdir(WALLPAPER_DIR)
-        if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
-    )
+    # os.walk, not os.listdir — one directory deep used to be a limit that
+    # was never meant as one; it just never had a reason to recurse
+    # before. ~/Pictures/Wallpapers/themed/<theme>/*.jpg (500+ theme-fit-
+    # curated images, see manifest.json there) and the per-theme
+    # themed/<theme>.jpg covers were invisible to this scan and therefore
+    # unreachable by search no matter how they were named — the same gap
+    # the island's own WallpaperPickerLayer.qml had and was already fixed
+    # for (its own comment names PROMPT-NEXT.md item 12). Sorted by
+    # BASENAME, not full path, so the ordering the flat pool always had is
+    # unchanged for every file that was already flat.
+    exts = (".png", ".jpg", ".jpeg", ".webp")
+    found = []
+    for dirpath, _dirnames, filenames in os.walk(WALLPAPER_DIR):
+        for fname in filenames:
+            if fname.lower().endswith(exts):
+                found.append(os.path.join(dirpath, fname))
+    return sorted(found, key=lambda p: os.path.basename(p).lower())
 
 
 def load_current_wallpaper():
@@ -366,15 +381,24 @@ def render_hints():
 def apply_wallpaper():
     global _CURRENT_WALL, _WALLPAPER_LAYOUT, _CLOSING
     path = _IMAGES[_INDEX]
+    mode = current_theme_mode()
 
-    os.makedirs(os.path.dirname(CACHE_WALL), exist_ok=True)
-    try:
-        if os.path.lexists(CACHE_WALL):
-            os.remove(CACHE_WALL)
-        os.symlink(path, CACHE_WALL)
-    except OSError:
-        with open(CACHE_WALL, "w") as f:
-            f.write(path)
+    # ~/.cache/wall (CACHE_WALL) is deliberately NOT written here for a
+    # preset theme any more — see the note in _bg() below for why doing so
+    # unconditionally used to make the wallpaper never actually change on
+    # screen. `_CURRENT_WALL` (the in-memory selection, read at line ~221
+    # for the picker's own "is this the current one" highlight) is still
+    # set unconditionally and immediately, so the UI still reacts the
+    # instant you pick — only the FILE write moved.
+    if mode == "wal":
+        os.makedirs(os.path.dirname(CACHE_WALL), exist_ok=True)
+        try:
+            if os.path.lexists(CACHE_WALL):
+                os.remove(CACHE_WALL)
+            os.symlink(path, CACHE_WALL)
+        except OSError:
+            with open(CACHE_WALL, "w") as f:
+                f.write(path)
     _CURRENT_WALL = path
 
     # Close popup first so subsequent qtile restart (from theme-apply) doesn't
@@ -395,24 +419,78 @@ def apply_wallpaper():
     # on 4K images blocks 1-3s; qtile freezes for that duration if run sync.
     def _bg():
         try:
-            subprocess.run(
-                ["xwallpaper", "--stretch", path],
-                check=False,
-                timeout=10,
-            )
-            # Retheme ONLY when the active mode is "wal" -- that mode is
-            # defined as "follow the wallpaper", so a new wallpaper has to
-            # re-derive the palette. On a preset (gruvbox, doomone, ...)
-            # the user deliberately pinned a palette: picking a wallpaper
-            # must swap the desktop image and leave every themed consumer
-            # alone, otherwise the preset is silently replaced by wal.
-            if current_theme_mode() == "wal":
+            mode = current_theme_mode()
+            if mode == "wal":
+                # wal is defined as "follow the wallpaper", so a new
+                # wallpaper has to re-derive the palette — theme-animate
+                # wal does both, already animated (see the wal-mode note
+                # this replaced, kept in git history).
+                subprocess.run(
+                    ["xwallpaper", "--stretch", path],
+                    check=False,
+                    timeout=10,
+                )
                 subprocess.Popen(
-                    ["theme-apply", "wal"],
+                    ["theme-animate", "wal"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
+                return
+            # ---- A PRESET THEME (gruvbox, doomone, ...): NOW ALSO
+            #      ANIMATED, without re-deriving the palette ----
+            #
+            # Reported: "the animation of the wallpaper changing also
+            # needed" — a preset-mode wallpaper pick used to run bare
+            # `xwallpaper --stretch` with nothing covering the cut, since
+            # the palette is fixed on a preset and there was never a
+            # reason to call theme-apply for it at all.
+            #
+            # Rather than invent a second overlay path, this reuses the
+            # one theme-animate already drives correctly (fixed earlier
+            # this session — see apply_palette_live() and the
+            # THEME_APPLY_COVERED wait loop in theme-apply): `bind` records
+            # this image as MODE's wallpaper, then `theme-animate MODE`
+            # re-applies the SAME theme behind the circular-reveal overlay.
+            # theme-apply already runs `ati-theme-wallpaper apply "$MODE"
+            # instant` unconditionally for every non-wal mode (ask #5) — it
+            # picks up the just-bound image and displays it from there, so
+            # nothing new has to reach into the overlay's own QML at all.
+            #
+            # And because every palette slot maps to ITSELF (old hex == new
+            # hex, same theme), apply_palette_live() no-ops on colour and
+            # no qtile restart happens either — the freeze only has to
+            # cover the wallpaper swap, which is fast, so this should feel
+            # closer to Hyprland's own timing than a theme change does.
+            #
+            # This marker is what actually makes it fast, not just
+            # restart-free: reported again as "it is slow make it faster
+            # like hyper" even after the above. theme-apply's own biggest
+            # cost is unconditionally repacking + killing/relaunching
+            # brave/chrome (~2s of its own documented ~3.3s run) and
+            # regenerating kitty/GTK/rofi/dunst — all of it byte-identical
+            # output for a wallpaper-only pick, since the theme did not
+            # change. This one file tells theme-apply to skip that whole
+            # pipeline and go straight to the wallpaper + the marker; see
+            # its own header for why a file and not a second IPC argument.
+            try:
+                open(
+                    os.path.expanduser("~/.cache/qtile/.wallpaper_only_pending"),
+                    "w",
+                ).close()
+            except OSError:
+                pass
+            subprocess.run(
+                ["ati-theme-wallpaper", "bind", mode, path],
+                check=False,
+                timeout=10,
+            )
+            subprocess.Popen(
+                ["theme-animate", mode],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
         except Exception as e:
             logger.warning("apply_wallpaper bg failed: %s", e)
 
@@ -436,12 +514,158 @@ def jump_to_random():
     update_ui()
 
 
+# =============================================================================
+# SEARCH BY THEME FIT
+# =============================================================================
+# Reported: "the wallpaper of the theme fitting not appering in the popup
+# qtile wallpaper picker fix i should if i wrote 'gruvbox' shows me all
+# fiting ones". Filenames are plain numbers (0176.jpg), so a bare fuzzy
+# match on basenames — the only search this popup had — can never surface
+# a theme name typed into it; PROMPT-NEXT.md's item 12 already named this
+# gap and proposed fixing it by renaming files into the wallpaper repo
+# itself, which is real work in a repo with a remote and was never done.
+#
+# This does not touch a single file in that repo. ati-wal-precompile already
+# computes a `dominant_hue_deg` for every wallpaper it has been run
+# against (~/.cache/qtile/palettes/<stem>.json, 362 of them present at
+# the time this was written) — the exact signal needed to answer "which
+# wallpapers look like this theme", entirely from data that already
+# exists. accent_of_mode's own 21-colour table (theme-apply, kept in sync
+# with it deliberately — a copy, not an import, since sourcing a bash
+# script's function table from Python is not a thing) gives the other
+# half: each theme's signature hue.
+THEME_ACCENTS = {
+    "doomone": "#51afef", "dracula": "#bd93f9", "nord": "#88c0d0",
+    "gruvbox": "#fabd2f", "tokyonight": "#7aa2f7", "catppuccin": "#cba6f7",
+    "monokai": "#66d9ef", "everforest": "#7fbbb3", "rose-pine": "#c4a7e7",
+    "kanagawa": "#7e9cd8", "oxocarbon": "#33b1ff", "cyberpunk-neon": "#00fff9",
+    "synthwave": "#36f9f6", "matrix": "#00ff9f", "mono-dark": "#b0b0b0",
+    "mono-light": "#1a5fd0", "nightowl": "#82aaff", "onedark": "#61afef",
+    "palenight": "#82b1ff", "github-dark": "#58a6ff", "ayu-mirage": "#5ccfe6",
+}
+
+WALLPAPER_PALETTES_DIR = os.path.expanduser("~/.cache/qtile/palettes")
+
+# mono-dark's accent (#b0b0b0) and any near-grey wallpaper both have a
+# technically-defined but numerically UNSTABLE hue — a 1-unit RGB
+# difference can swing it 90 degrees, because saturation is near zero and
+# hue is barely meaningful there. Matching by hue alone would make
+# "mono-dark" match almost nothing, or almost anything, depending on
+# rounding. Not solved here — mono-dark/mono-light are genuinely a
+# different kind of question ("is this image LOW-SATURATION", not "what
+# hue is it") — documented rather than silently wrong: they are excluded
+# from hue matching and simply never show tags.
+_HUE_UNSTABLE_THEMES = {"mono-dark"}
+
+
+def _hex_to_hue_deg(hexcolor):
+    h = hexcolor.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    hue, _sat, _val = colorsys.rgb_to_hsv(r, g, b)
+    return hue * 360.0
+
+
+_THEME_HUES = {
+    name: _hex_to_hue_deg(hexval)
+    for name, hexval in THEME_ACCENTS.items()
+    if name not in _HUE_UNSTABLE_THEMES
+}
+
+# path -> dominant_hue_deg (float) or None (no precompiled palette yet).
+# Filled lazily; a picker session touches at most a few hundred files
+# once, not per-keystroke.
+_WALLPAPER_HUE_CACHE = {}
+
+
+def _wallpaper_dominant_hue(path):
+    if path in _WALLPAPER_HUE_CACHE:
+        return _WALLPAPER_HUE_CACHE[path]
+    stem = os.path.splitext(os.path.basename(path))[0]
+    hue = None
+    try:
+        with open(os.path.join(WALLPAPER_PALETTES_DIR, stem + ".json")) as f:
+            data = json.load(f)
+        raw = data.get("dominant_hue_deg")
+        if isinstance(raw, (int, float)):
+            hue = float(raw)
+    except Exception:
+        hue = None
+    _WALLPAPER_HUE_CACHE[path] = hue
+    return hue
+
+
+def _hue_distance_deg(a, b):
+    d = abs(a - b) % 360.0
+    return min(d, 360.0 - d)
+
+
+# Wide enough that a theme's own "family" (e.g. onedark/doomone, both
+# blue-accented) tends to share matches, which is a feature here: typing
+# either name is meant to turn up wallpapers that suit the general mood,
+# not just the one exact hex. Narrow enough that e.g. matrix (green,
+# ~140deg) and gruvbox (yellow/orange, ~42deg) do not bleed together.
+_HUE_MATCH_THRESHOLD_DEG = 28.0
+
+
+_THEMED_DIR_RE = re.compile(r"[/\\]themed[/\\]([^/\\]+)[/\\]")
+
+
+def theme_names_for_wallpaper(path):
+    """Every theme this wallpaper fits, closest/most-authoritative first.
+
+    A wallpaper living under themed/<theme>/ was CURATED for that theme —
+    see the note beside load_images()'s own os.walk fix, PROMPT-NEXT.md
+    item 12: 500+ images individually scored against every theme's
+    palette (manifest.json), not just hue-adjacent. That answer is
+    returned alone and is authoritative when it exists; hue matching
+    (theme_names_for_wallpaper's original approach, still the only
+    signal for the flat, uncurated pool of ~362 originals) is the
+    fallback, not a second vote — mixing "this was curated for X" with
+    "this happens to be roughly X-hued" as equals would bury the
+    curated, actually-correct answer under whatever coincidentally
+    scores closest.
+    """
+    m = _THEMED_DIR_RE.search(path)
+    if m:
+        return [m.group(1)]
+    hue = _wallpaper_dominant_hue(path)
+    if hue is None:
+        return []
+    scored = sorted(
+        ((_hue_distance_deg(hue, thue), name) for name, thue in _THEME_HUES.items()),
+        key=lambda t: t[0],
+    )
+    return [name for dist, name in scored if dist <= _HUE_MATCH_THRESHOLD_DEG]
+
+
+# Separator between a filename and its theme tags in the rofi list.
+# Filenames in this repo are plain numbers (0176.jpg), so any printable
+# separator is safe; " · " is used nowhere else the fuzzy filter would
+# confuse it with, and reads as a label rather than part of the name.
+_THEME_TAG_SEP = " · "
+
+
 def fuzzy_search_rofi():
     global _INDEX
     if not _IMAGES:
         return
 
-    names = "\n".join([os.path.basename(p) for p in _IMAGES])
+    # Each line is "<filename>" for a wallpaper with no confident theme
+    # match, or "<filename> · theme1, theme2" for one that has some — so
+    # typing a theme name (rofi's own -i fuzzy filter, unchanged) surfaces
+    # every wallpaper tagged with it, and typing a filename still works
+    # exactly as before since the filename is always the line's own
+    # prefix. See theme_names_for_wallpaper()'s own header for where the
+    # tags come from and why this needed no file renames.
+    lines = []
+    for p in _IMAGES:
+        base = os.path.basename(p)
+        tags = theme_names_for_wallpaper(p)
+        if tags:
+            lines.append(base + _THEME_TAG_SEP + ", ".join(tags))
+        else:
+            lines.append(base)
+    names = "\n".join(lines)
 
     def _run_rofi():
         try:
@@ -461,6 +685,10 @@ def fuzzy_search_rofi():
                 timeout=120,
             )
             selected_name = result.stdout.decode().strip()
+            # Strip the " · theme1, theme2" tag suffix a theme-fit match
+            # added to the line — the filename is always what precedes it,
+            # never part of it (filenames here are plain numbers).
+            selected_name = selected_name.split(_THEME_TAG_SEP, 1)[0].strip()
         except subprocess.TimeoutExpired:
             return
         except Exception as e:

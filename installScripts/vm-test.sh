@@ -35,7 +35,9 @@ DISK="$VM_DIR/arch.qcow2"
 MIRROR="https://geo.mirror.pkgbuild.com/iso/latest"
 
 # Sized from what the install actually does, not from round numbers:
-# dcli sync (~5 min of pacman), whisper small.en (~500 MB), piper voices
+# dcli sync (~5 min of pacman), voxtype's base.en model (~150 MB, down from
+# whisper's old ~630MB two-model download -- see the historical comments
+# below for what THAT used to cost this VM's disk budget), piper voices
 # (~60 MB), wallpapers clone (~500 MB), plus the base system.
 VM_RAM_MB="${VM_RAM_MB:-4096}"            # override for a tighter host
 SMOKE_RAM_MB=2048                         # --smoke only reaches a login prompt
@@ -259,7 +261,22 @@ smoke() {
   local slog="$VM_DIR/smoke-serial.log"
 
   [[ -f "$ISO" ]] || { bad "no ISO yet — run ./vm-test.sh first (or --check)"; exit 1; }
-  if [[ ! -f "$k" || ! -f "$i" ]]; then
+  # `-nt`, not merely "is it missing". Guarding extraction on EXISTENCE alone
+  # means a VM dir that has ever been used keeps the kernel it extracted the
+  # first time, while `fetch_iso` happily replaces the ISO underneath it with
+  # a newer release. The guest then boots an OLD vmlinuz against the NEW
+  # ISO's squashfs, so /lib/modules/<running version> does not exist and no
+  # module can load.
+  #
+  # Measured here, 2026-08-30: extracted kernel 7.0.14-arch1-1 (2026-07-01)
+  # against an ISO carrying 7.1.5-arch1-2, and phase B died on
+  #
+  #     mount: /mnt/boot: unknown filesystem type 'vfat'
+  #
+  # which reads as a broken ISO or a missing dosfstools -- mkfs.fat had just
+  # succeeded on the same partition -- rather than as a stale cache. Re-extract
+  # whenever the ISO is newer than what was pulled out of it.
+  if [[ ! -f "$k" || ! -f "$i" || "$ISO" -nt "$k" ]]; then
     say "extracting kernel + initramfs from the ISO…"
     bsdtar -xf "$ISO" -C "$VM_DIR" \
       arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
@@ -390,6 +407,28 @@ unattended() {
       printf '            Or test the pushed state deliberately:  VMTEST_ALLOW_UNPUSHED=1 ...\n'
       [[ -n "${VMTEST_ALLOW_UNPUSHED:-}" ]] || exit 1
     fi
+
+    # WHICH BRANCH, SAID OUT LOUD.
+    #
+    # The check above proves a ref is PUSHED. It cannot prove it is the ref
+    # you meant, and those are different mistakes with the same price. The
+    # default is `main`, so working on a feature branch and running this
+    # unchanged tests something else entirely — silently, because main is
+    # usually pushed and clean, so the check above passes without a word.
+    #
+    # Measured, 2026-08-30: a 2.5-hour unattended run that installed `main`
+    # while every change under test sat on `test`. Nothing in the output
+    # named the branch, so the result read as a real result — 34 of 47
+    # modules and a genuine-looking timeout, about code that was not the
+    # code in question.
+    local local_branch
+    local_branch="$(git -C "$(dirname "${BASH_SOURCE[0]}")/.." \
+                     rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
+    say "installing ref: $DOTFILES_REF  (guest clones $DOTFILES_REPO)"
+    if [[ -n "$local_branch" && "$local_branch" != "HEAD" && "$local_branch" != "$DOTFILES_REF" ]]; then
+      warn "you are on '$local_branch', but this run installs '$DOTFILES_REF'"
+      printf '            To test your own branch:  DOTFILES_REF=%s ./vm-test.sh --unattended\n' "$local_branch"
+    fi
   fi
 
   # A wedged previous run leaves the port bound; say so rather than letting
@@ -408,7 +447,22 @@ unattended() {
   ssh-keygen -q -t ed25519 -N '' -f "$SSH_KEY" -C vm-test
   local pubkey; pubkey="$(cat "$SSH_KEY.pub")"
 
-  if [[ ! -f "$k" || ! -f "$i" ]]; then
+  # `-nt`, not merely "is it missing". Guarding extraction on EXISTENCE alone
+  # means a VM dir that has ever been used keeps the kernel it extracted the
+  # first time, while `fetch_iso` happily replaces the ISO underneath it with
+  # a newer release. The guest then boots an OLD vmlinuz against the NEW
+  # ISO's squashfs, so /lib/modules/<running version> does not exist and no
+  # module can load.
+  #
+  # Measured here, 2026-08-30: extracted kernel 7.0.14-arch1-1 (2026-07-01)
+  # against an ISO carrying 7.1.5-arch1-2, and phase B died on
+  #
+  #     mount: /mnt/boot: unknown filesystem type 'vfat'
+  #
+  # which reads as a broken ISO or a missing dosfstools -- mkfs.fat had just
+  # succeeded on the same partition -- rather than as a stale cache. Re-extract
+  # whenever the ISO is newer than what was pulled out of it.
+  if [[ ! -f "$k" || ! -f "$i" || "$ISO" -nt "$k" ]]; then
     say "extracting kernel + initramfs from the ISO…"
     bsdtar -xf "$ISO" -C "$VM_DIR" \
       arch/boot/x86_64/vmlinuz-linux arch/boot/x86_64/initramfs-linux.img
@@ -818,7 +872,7 @@ cd "$HOME/.dotfiles/installScripts"
 # layer: validate.sh loads the real qtile config and resolves real fonts,
 # and verify-root compares this guest's boot entry against its own root.
 ./validate.sh && echo VMTEST_VALIDATE_OK
-"$HOME/.dotfiles/.config/AtiScriptsV1/boot-splash" verify-root && echo VMTEST_VERIFYROOT_OK
+"$HOME/.dotfiles/.config/AtiScriptsV1/system/boot-splash" verify-root && echo VMTEST_VERIFYROOT_OK
 GUEST
 }
 

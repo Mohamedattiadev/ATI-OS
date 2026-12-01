@@ -1,12 +1,16 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
-import IslandBackend
 
 // FORK: the shared scale factor — see qml/common/Metrics.js.
 import "../common/Metrics.js" as Metrics
+// FORK: the shared motion system — one spring for geometry, one
+// critically damped curve for opacity. See qml/common/Motion.js.
+import "../common/Motion.js" as Motion
+import "../common"
 
 //
 // FORK — new file. The port of qtile's popups/AudioPopup.py (25 bindings),
@@ -93,19 +97,67 @@ FocusScope {
     readonly property int volumeUnity: 100
     readonly property real balanceStep: 0.1
 
-    readonly property real horizontalPadding: Metrics.pad(18)
-    readonly property real headerHeight: Metrics.pad(34)
+    // FORK: header height, content inset and the key-hint strip are
+    // PanelChrome's now. See qml/common/PanelChrome.qml.
     readonly property real rowHeight: Metrics.px(26)
+    // Ceiling on the self-sizing below. Six is the same number the
+    // display panel uses and is about where a list stops being
+    // scannable at a glance anyway.
+    readonly property int rowsVisible: 6
+
+    // ---- WHY THE PANEL SIZES ITSELF ----
+    //
+    // Identical reasoning to DisplayPanel, and the screenshot was worse:
+    // a flat Metrics.px(360) gave an 870x310 surface holding ONE output row
+    // and a seven-line details column, both ending 160 px from the top,
+    // with the key hints pinned to the bottom edge. Roughly 55% of the panel
+    // was empty black. The fixed height was chosen against the comment above
+    // targetHeight — "outputs + microphones + every playing stream is
+    // routinely six or eight rows" — which is true of the WORST tab on a
+    // busy machine and true of no tab most of the time.
+    //
+    // The panel is still allowed to reach that size; it just has to earn it
+    // a row at a time.
+    readonly property real rowSpacing: 2
+    readonly property real listBodyHeight:
+        Math.max(0, root.currentItems.length) * (root.rowHeight + root.rowSpacing) - root.rowSpacing
+    // Off the Column, not off a row count: this panel's details block is
+    // between three and eight rows depending on the tab and the selection,
+    // so any fixed count would be wrong on most of them.
+    readonly property real detailsBodyHeight: detailsColumn.height
+    readonly property real bodyHeight: Math.max(
+        4 * (root.rowHeight + root.rowSpacing),
+        Math.min(root.rowsVisible * (root.rowHeight + root.rowSpacing), root.listBodyHeight),
+        root.detailsBodyHeight)
+    // Metrics and not chrome.chromeHeight: this sizes the capsule the panel is
+    // drawn inside, so reading it off a child of that panel is a loop waiting
+    // for one more term. `+ tabsHeight` because this panel has tabs and the
+    // eight-of-nine shorthand does not include them.
+    readonly property real preferredHeight:
+        Metrics.chromeTotal() + chrome.tabsHeight + root.bodyHeight
 
     focus: showCondition
     activeFocusOnTab: true
     anchors.fill: parent
     opacity: showCondition ? 1 : 0
 
+    // FORK: one choreography for every layer in the shell.
+    // Was `root.showCondition ? 220 : 120` on Easing.InOutQuad — one of
+    // eight hand-picked in-durations and six out-durations that agreed
+    // with neither each other nor the 400 ms the shape takes. See
+    // Motion.js, "CONTENT CHOREOGRAPHY", for the measurement.
     Behavior on opacity {
-        NumberAnimation {
-            duration: root.showCondition ? 220 : 120
-            easing.type: Easing.InOutQuad
+        SequentialAnimation {
+            // The delay is what keeps the content from being painted
+            // inside a capsule that is still the wrong size for it.
+            PauseAnimation { duration: root.showCondition ? Motion.contentDelay() : 0 }
+            NumberAnimation {
+                duration: root.showCondition ? Motion.fadeInDuration() : Motion.fadeOutDuration()
+                // Critically damped: opacity is clamped 0-1 and an
+                // overshooting fade reads as a cut. Motion.js says why.
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.fade()
+            }
         }
     }
 
@@ -441,11 +493,14 @@ FocusScope {
     }
 
     // --- navigation --------------------------------------------------------
+    // Wraps — see the same note in display/DisplayPanel.qml. These lists are
+    // short, and a cursor that stops dead at the last row reads as a dead
+    // key. g / G still go to the ends.
     function move(step) {
         const count = root.currentItems.length;
         if (count === 0)
             return;
-        root.setCursor(Math.max(0, Math.min(count - 1, root.selectedIndex + step)));
+        root.setCursor(((root.selectedIndex + step) % count + count) % count);
     }
 
     function jump(where) {
@@ -850,81 +905,95 @@ FocusScope {
         event.accepted = true;
     }
 
-    // --- chrome ------------------------------------------------------------
-    Text {
-        id: header
-        x: root.horizontalPadding
-        y: Metrics.pad(10)
-        text: "Audio"
-        color: "white"
-        font.pixelSize: Metrics.font(15)
-        font.family: root.heroFontFamily
-        font.weight: Font.DemiBold
-        font.letterSpacing: -0.2
-    }
+    // ---- CHROME, SHARED ---- see qml/common/PanelChrome.qml.
+    //
+    // The header was `color: IslandTheme.textPrimary` at font(15) in heroFontFamily; it is the
+    // instrument register now, which is the one the shell settled on. See the
+    // register argument in PanelChrome for why, and note that the literal
+    // "white" was a real defect rather than a style: on mono-light it is the
+    // wrong ink.
+    PanelChrome {
+        id: chrome
+        textFontFamily: root.textFontFamily
+        // No drawBackground/panelFill here: unlike the connectivity and sysmon
+        // panels this one never rendered standalone and declares neither
+        // property, so binding them would assign undefined to a colour.
 
-    // The four tabs, plus whichever sub-view is open. Ports, profiles, cards
-    // and the move-to picker only appear once something has opened them —
-    // they are not in the Tab cycle, so advertising them permanently would
-    // suggest they are.
-    Row {
-        anchors.left: header.right
-        anchors.leftMargin: Metrics.pad(14)
-        y: Metrics.pad(12)
-        spacing: Metrics.pad(10)
+        title: "audio"
 
-        Repeater {
-            model: {
-                const labels = [["outputs", "outputs"], ["inputs", "mics"],
-                                ["playback", "playback"], ["recording", "recording"]];
-                if (root.portDevice !== null || root.view === "ports")
-                    labels.push(["ports", "ports"]);
-                if (root.profileCard !== null || root.view === "profiles")
-                    labels.push(["profiles", "profiles"]);
-                if (root.view === "cards")
-                    labels.push(["cards", "cards"]);
-                if (root.view === "targets")
-                    labels.push(["targets", "move to…"]);
-                return labels;
-            }
-            delegate: Text {
-                required property var modelData
-                text: modelData[1]
-                color: root.view === modelData[0] ? "white" : "#6a6a6a"
-                font.pixelSize: Metrics.font(11)
-                font.family: root.textFontFamily
-                font.weight: root.view === modelData[0] ? Font.DemiBold : Font.Normal
-            }
+        // The four tabs, plus whichever sub-view is open. Ports, profiles,
+        // cards and the move-to picker only appear once something has opened
+        // them — they are not in the Tab cycle, so advertising them
+        // permanently would suggest they are.
+        tabs: {
+            const labels = [
+                { value: "outputs",   label: "outputs" },
+                { value: "inputs",    label: "mics" },
+                { value: "playback",  label: "playback" },
+                { value: "recording", label: "recording" }
+            ];
+            if (root.portDevice !== null || root.view === "ports")
+                labels.push({ value: "ports", label: "ports" });
+            if (root.profileCard !== null || root.view === "profiles")
+                labels.push({ value: "profiles", label: "profiles" });
+            if (root.view === "cards")
+                labels.push({ value: "cards", label: "cards" });
+            if (root.view === "targets")
+                labels.push({ value: "targets", label: "move to…" });
+            return labels;
         }
-    }
+        currentTab: root.view
+        onTabRequested: name => root.setView(name)
 
-    // The default output, which is what this panel is mostly about, in the
-    // header's right-hand slot — it is the one fact you want without reading
-    // a row, and it is what every other view is relative to.
-    Text {
-        anchors.right: parent.right
-        anchors.rightMargin: root.horizontalPadding
-        y: Metrics.pad(12)
-        width: Math.min(implicitWidth, root.width * 0.5)
-        horizontalAlignment: Text.AlignRight
-        elide: Text.ElideRight
-        font.pixelSize: Metrics.font(11)
-        font.family: root.textFontFamily
-        color: root.statusLevel === "error" ? "#ff6b6b"
-             : (root.statusLevel === "ok" ? "#9ad18a"
-             : (root.statusLevel === "busy" ? "#ffcc66" : "#8a8a8a"))
-        text: root.statusText
+        // The default output, which is what this panel is mostly about, in the
+        // header's right-hand slot — it is the one fact you want without
+        // reading a row, and it is what every other view is relative to.
+        status: root.statusText
+        statusLevel: root.statusLevel
+
+        hints: root.isStreamView
+            ? [
+                { key: "j/k", label: "move" },
+                { key: "Enter", label: "move to…" },
+                { key: "d", label: "to default" },
+                { key: "h/l", label: "vol" },
+                { key: "m", label: "mute" },
+                { key: "Tab", label: "view" },
+                { key: "q", label: "close" }
+              ]
+            : [
+                { key: "j/k", label: "move" },
+                { key: "Enter", label: "use" },
+                { key: "h/l", label: "vol" },
+                { key: "m", label: "mute" },
+                { key: "p", label: "profile" },
+                { key: "P", label: "port" },
+                { key: "C", label: "cards" },
+                { key: "b", label: "balance" },
+                { key: "Tab", label: "view" },
+                { key: "q", label: "close" }
+              ]
     }
 
     ListView {
         id: listView
-        x: root.horizontalPadding
-        y: root.headerHeight + Metrics.pad(4)
-        width: parent.width * 0.56 - root.horizontalPadding
-        height: parent.height - root.headerHeight - Metrics.pad(30)
+        // FORK: P1-3. One shared indicator; see qml/common/IslandScrollBar.qml
+        // for why `active` does not gate on pointer interaction alone.
+        ScrollBar.vertical: IslandScrollBar { view: listView }
+        x: chrome.contentX
+        y: chrome.contentY
+        width: parent.width * 0.56 - chrome.padX
+        // Same numbers preferredHeight is built from, so the list and the
+        // shape around it cannot disagree.
+        height: root.bodyHeight
         clip: true
         model: root.currentItems
         currentIndex: root.selectedIndex
+        // Unset default (-1/velocity-based) turns every currentIndex change
+        // into Qt's own slow follow-scroll, uncoordinated with anything
+        // this shell tunes. See ThemePickerLayer.qml's themeGrid for the
+        // frame-capture measurement that found it.
+        highlightMoveDuration: 0
         boundsBehavior: Flickable.StopAtBounds
         spacing: 2
 
@@ -934,7 +1003,7 @@ FocusScope {
         Text {
             anchors.centerIn: parent
             visible: listView.count === 0
-            color: "#6a6a6a"
+            color: IslandTheme.textDisabled
             font.pixelSize: Metrics.font(11)
             font.family: root.textFontFamily
             text: {
@@ -952,15 +1021,26 @@ FocusScope {
             }
         }
 
-        delegate: Rectangle {
+        delegate: PanelRow {
             id: row
             required property int index
             required property var modelData
 
             width: listView.width
             height: root.rowHeight
-            radius: Metrics.px(7)
-            color: row.index === root.selectedIndex ? "#22ffffff" : "transparent"
+
+            // `active` is the DEFAULT device — the one fact about the system
+            // this list carries — and `selected` is the cursor. The row used to
+            // draw only the cursor, as `IslandTheme.selectionFill`, and mark
+            // the default with a green name and a bullet. The name keeps its
+            // green (success reads as "this is the one in use" everywhere in
+            // this shell) and now the row carries the accent wash too, so the
+            // default is findable without reading every label.
+            active: row.isDefault
+            selected: row.index === root.selectedIndex
+
+            onCursorRequested: root.setCursor(row.index)
+            onActivated: root.activate()
 
             // Ports, profiles and cards are rows with no volume at all, and
             // their delegates still evaluate the bar's bindings before
@@ -984,11 +1064,11 @@ FocusScope {
             Text {
                 id: label
                 anchors.left: parent.left
-                anchors.leftMargin: Metrics.pad(10)
                 anchors.verticalCenter: parent.verticalCenter
+                // PanelRow insets its content, so the pad(10) is gone with it.
                 width: parent.width * (root.hasVolume ? 0.56 : 0.95) - Metrics.pad(14)
                 elide: Text.ElideRight
-                color: row.isDefault ? "#9ad18a" : "white"
+                color: row.isDefault ? IslandTheme.success : IslandTheme.textPrimary
                 font.pixelSize: Metrics.font(12)
                 font.family: root.textFontFamily
                 font.weight: row.isDefault ? Font.DemiBold : Font.Normal
@@ -1036,7 +1116,7 @@ FocusScope {
                 Rectangle {
                     anchors.fill: parent
                     radius: height / 2
-                    color: "#26ffffff"
+                    color: IslandTheme.trackSubtle
                 }
                 Rectangle {
                     height: parent.height
@@ -1044,7 +1124,7 @@ FocusScope {
                     width: row.muted
                         ? 0
                         : parent.width * Math.max(0, Math.min(1, row.vol / root.volumeMax))
-                    color: row.vol > root.volumeUnity ? "#ff6b6b" : "#9ad18a"
+                    color: row.vol > root.volumeUnity ? IslandTheme.danger : IslandTheme.success
                 }
                 // The unity mark, so 100% is a place on the bar and not just
                 // a number in the readout.
@@ -1052,7 +1132,7 @@ FocusScope {
                     x: parent.width * root.volumeUnity / root.volumeMax
                     width: 1
                     height: parent.height
-                    color: "#88ffffff"
+                    color: IslandTheme.textSecondary
                 }
             }
 
@@ -1060,22 +1140,16 @@ FocusScope {
                 id: readout
                 visible: root.hasVolume
                 anchors.right: parent.right
-                anchors.rightMargin: Metrics.pad(10)
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 width: Metrics.px(44)
                 font.pixelSize: Metrics.font(11)
                 font.family: root.textFontFamily
-                color: (row.muted || row.vol > root.volumeUnity) ? "#ff6b6b" : "#d0d0d0"
+                color: (row.muted || row.vol > root.volumeUnity) ? IslandTheme.danger : IslandTheme.textPrimary
                 text: row.muted ? "mute" : row.vol + "%"
             }
 
-            MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                onEntered: root.setCursor(row.index)
-                onClicked: root.activate()
-            }
+            // The MouseArea is PanelRow's; its two signals are wired above.
         }
     }
 
@@ -1084,9 +1158,10 @@ FocusScope {
     // is plugged into a port — and those are exactly the fields with no cue
     // anywhere else on the system.
     Column {
+        id: detailsColumn
         x: parent.width * 0.58
-        y: root.headerHeight + Metrics.pad(6)
-        width: parent.width * 0.42 - root.horizontalPadding
+        y: chrome.contentY + Metrics.pad(2)
+        width: parent.width * 0.42 - chrome.padX
         spacing: Metrics.px(3)
 
         Repeater {
@@ -1185,14 +1260,14 @@ FocusScope {
                 spacing: Metrics.pad(8)
                 Text {
                     text: modelData[0]
-                    color: "#6a6a6a"
+                    color: IslandTheme.textDisabled
                     font.pixelSize: Metrics.font(11)
                     font.family: root.textFontFamily
                     width: Metrics.px(72)
                 }
                 Text {
                     text: String(modelData[1] || "—")
-                    color: "#d0d0d0"
+                    color: IslandTheme.textPrimary
                     font.pixelSize: Metrics.font(11)
                     font.family: root.textFontFamily
                     elide: Text.ElideRight
@@ -1202,18 +1277,5 @@ FocusScope {
         }
     }
 
-    Text {
-        anchors.left: parent.left
-        anchors.leftMargin: root.horizontalPadding
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: Metrics.pad(8)
-        width: parent.width - root.horizontalPadding * 2
-        elide: Text.ElideRight
-        color: "#6a6a6a"
-        font.pixelSize: Metrics.font(10)
-        font.family: root.textFontFamily
-        text: root.isStreamView
-            ? "j/k move · Enter move to… · d to default · h/l vol · m mute · Tab view · q close"
-            : "j/k move · Enter use · h/l vol · m mute · p profile · P port · C cards · b balance · Tab view · q close"
-    }
+    // The key-hint Text that used to close this file is `chrome.hints` now.
 }

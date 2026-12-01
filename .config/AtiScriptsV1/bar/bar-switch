@@ -1,0 +1,619 @@
+#!/usr/bin/env bash
+# bar-switch [native|island|toggle|restart|status]
+#
+# One key, one state file, both sessions: choose whether the desktop's bar is
+# the session's OWN bar or the Tide Island.
+#
+#   native   qtile  -> qtile's bar.Bar (the top bar, or the bottom
+#                      "normal user" bar, whichever BAR_MODE selects)
+#            hypr   -> the Quickshell topbar, ~/.config/quickshell/topbar
+#   island   either -> the Tide Island, ~/.config/quickshell/tide-island-fork
+#
+# WHY THIS EXISTS
+# ---------------
+# The two sessions had one bar each and no way to trade: qtile had a very
+# elaborate qtile-extras bar and no island, Hyprland had the island and no
+# topbar. Both sessions now have both. Both bars are good at different things — the qtile bar is a dense
+# always-on readout, the island is a quiet capsule that becomes a panel when
+# you ask it to — and which one you want is a mood, not a session.
+#
+# The island half became possible only once the island was made to run on X11;
+# see quickshell/tide-island-fork/qml/common/BackendSurface.md for what that
+# took and what X11 does not have.
+#
+# WHY A STATE FILE AND NOT A FLAG
+# -------------------------------
+# The choice has to survive a session restart and be readable by the OTHER
+# session, so that logging out of Hyprland into qtile lands you on the bar you
+# picked rather than on whatever that session's autostart hardcodes. A file is
+# also the only form a qtile config-reload can read at import time.
+#
+# ~/.cache/bar-mode, NOT ~/.cache/qtile/bar-mode. The theme's equivalent lives
+# under ~/.cache/qtile/theme_mode for historical reasons — it predates
+# Hyprland here — and that path now reads as "qtile's", which this is not.
+#
+# THE ONE RULE
+# ------------
+# NEVER LEAVE THE SESSION WITHOUT A BAR. Every path that takes a bar away
+# brings the other one up first and checks it, and puts the old one back if
+# the new one did not arrive. A wrong bar is a preference; no bar is a broken
+# desktop with no visible way to fix itself.
+
+set -euo pipefail
+
+STATE_FILE="$HOME/.cache/bar-mode"
+ISLAND_LAUNCH="$HOME/.config/hypr/scripts/island.sh"
+FORK_DIR="$HOME/.config/quickshell/tide-island-fork"
+TOPBAR_LAUNCH="$HOME/.config/hypr/scripts/topbar.sh"
+TOPBAR_DIR="$HOME/.config/quickshell/topbar"
+# Kept in step with topbar.sh's OWN selection by hand rather than sourcing
+# that script for one variable: topbar.sh no longer always launches
+# redesign-e-final.qml via a hardcoded path — ~/.cache/topbar-impl now
+# picks between it and shell.qml (the "Qtile" picker row brought back;
+# see topbar.sh's own header) — so the PID matcher below has to compute
+# the SAME file topbar.sh would, or it will never find the process it
+# just started, or worse, find the WRONG one and report the right bar as
+# already running when it is not.
+TOPBAR_IMPL_FILE="$HOME/.cache/topbar-impl"
+topbar_entry() {
+  local impl
+  impl="$(cat "$TOPBAR_IMPL_FILE" 2>/dev/null || true)"
+  if [[ "$impl" == legacy ]]; then
+    printf '%s/shell.qml\n' "$TOPBAR_DIR"
+  else
+    printf '%s/redesign-e-final.qml\n' "$TOPBAR_DIR"
+  fi
+}
+DEFAULT_MODE="island"
+
+die() { printf 'bar-switch: %s\n' "$*" >&2; exit 1; }
+note() { printf 'bar-switch: %s\n' "$*" >&2; }
+
+# ---------------------------------------------------------------------------
+#  Which session is this
+# ---------------------------------------------------------------------------
+# Asked of the RUNNING processes rather than of $XDG_CURRENT_DESKTOP, because
+# this script is also called from rofi menus and from keybinds that may have
+# inherited an environment from the wrong place — and because the answer has
+# to be right when it is wrong, not merely usually.
+detect_session() {
+  # Overridable, and not only as a courtesy. In a real session exactly one of
+  # the two WMs is running and the probes below are unambiguous — but the only
+  # way to TEST the qtile half is a nested X server started from inside the
+  # Hyprland session, where both are running at once and the probe would
+  # always answer "hyprland". A control with no way in from a script is a
+  # control whose bugs can only be found by the user.
+  if [[ -n "${BAR_SWITCH_SESSION:-}" ]]; then
+    echo "$BAR_SWITCH_SESSION"; return
+  fi
+  if pgrep -x Hyprland >/dev/null 2>&1; then
+    echo hyprland
+  elif pgrep -x qtile >/dev/null 2>&1 || pgrep -f 'qtile start' >/dev/null 2>&1; then
+    echo qtile
+  else
+    echo unknown
+  fi
+}
+
+read_mode() {
+  local m=""
+  [[ -r "$STATE_FILE" ]] && m="$(<"$STATE_FILE")"
+  m="${m//[[:space:]]/}"
+  case "$m" in
+    native|island) echo "$m" ;;
+    *) echo "$DEFAULT_MODE" ;;
+  esac
+}
+
+write_mode() {
+  mkdir -p "$(dirname "$STATE_FILE")"
+  printf '%s\n' "$1" > "$STATE_FILE"
+}
+
+# ---------------------------------------------------------------------------
+#  The island
+# ---------------------------------------------------------------------------
+# `pgrep -f` is deliberately NOT used to find it. That pattern matches the
+# whole command line of every process INCLUDING this script's own, which is
+# the trap recorded in hypr/NEXT-SESSION.md's RULES and which cost a session
+# once already. Match on the argv list explicitly instead, excluding awk.
+# ---- WHY THIS COMPARES A FIELD AND NOT A SUBSTRING ----
+#
+# It was `$0 ~ ("quickshell -p " d)` — a substring match on the whole command
+# line — and that was correct for exactly as long as the island's config
+# directory was the only path under it that anything was launched with. It is
+# not any more: treetab.qml and popups.qml live INSIDE that directory, so
+#
+#     quickshell -p /home/ati/.config/quickshell/tide-island-fork/popups.qml
+#
+# contains the island's own pattern. Hit live, and it broke the one rule this
+# script exists to keep: `bar-switch island` saw the popups shell, concluded
+# the island was already up, skipped island_start, stopped the topbar — and
+# left the desktop with NO BAR AT ALL. Both halves reported it: `status` said
+# island=up with the island demonstrably down.
+#
+# So the argument is compared as an ARGUMENT: walk the fields, find `-p`, and
+# test the one after it for equality. That is also immune to the other half of
+# the trap, which is that a path is not a regex — every `.` in `.config` and
+# `.dotfiles` is a wildcard in the form above.
+island_pid() {
+  ps -eo pid=,args= | awk -v want="$FORK_DIR" \
+    '!/awk/ { for (i = 1; i < NF; i++) if ($i == "-p" && $(i + 1) == want) { print $1; exit } }'
+}
+
+island_running() { [[ -n "$(island_pid)" ]]; }
+
+# ---------------------------------------------------------------------------
+#  THE PROCESS EXISTING IS NOT THE SAME AS THE STRUT EXISTING
+# ---------------------------------------------------------------------------
+# Reported: "when i first change from the qtile bar to the island it glitch
+# a bit and the size of apps changes updown for a bit and then become
+# normal". Measured with a 200 Hz poll of qtile's own `screens[0].dy` across
+# a real native -> island switch (libqtile.ipc.Client held open across the
+# whole poll, not `qtile cmd-obj` per sample — that alone is a ~150 ms
+# interpreter start and cannot resolve anything shorter):
+#
+#     t=0.000  dy=38   qtile's bar, at rest
+#     t=1.248  dy=0    qtile_apply hid the bar -- NO reservation from either
+#     t=2.726  dy=71   both struts briefly counted at once (38+33, roughly)
+#     t=2.807  dy=33   settled, the island's real reservation
+#
+# So every tiled window expands to fill the screen for over a SECOND, then
+# springs back down, overshooting past the island's own 33 px on the way.
+# That is the report, and it was never the island's spring animation --
+# it is qtile relaying whatever the strut situation actually is, honestly,
+# and the strut situation was actually wrong for 1.5 s.
+#
+# The bug is island_start()'s success condition: island_running() asks
+# whether the PROCESS exists, which `ps` can already answer while Quickshell
+# is still loading QML and has not yet set `_NET_WM_STRUT_PARTIAL` on its
+# 1-px reservation window. qtile:island's apply() calls island_start(), gets
+# a confident "yes", and hides its own bar into a gap the island has not
+# actually filled yet.
+#
+# X11-ONLY. Hyprland's layer-shell `exclusiveZone` is negotiated as part of
+# the surface COMMIT itself -- synchronous with the compositor, no separate
+# property for another process to poll for or race -- so hyprland:island's
+# plain process-check was never the bug and stays exactly as it was.
+island_strut_ready() {
+  local pid w val top
+  pid="$(island_pid)"
+  [[ -n "$pid" ]] || return 1
+  for w in $(xdotool search --pid "$pid" 2>/dev/null); do
+    val="$(xprop -id "$w" _NET_WM_STRUT_PARTIAL 2>/dev/null)"
+    [[ -n "$val" && "$val" != *"not found"* ]] || continue
+    # "_NET_WM_STRUT_PARTIAL(CARDINAL) = left, right, TOP, bottom, ..." --
+    # third field is the one this session's bar sits under.
+    top="$(printf '%s\n' "$val" | sed -n 's/.*= *[0-9]*, *[0-9]*, *\([0-9]*\),.*/\1/p')"
+    [[ -n "$top" && "$top" -gt 0 ]] && return 0
+  done
+  return 1
+}
+
+# Bounded, and a timeout here does NOT fail island_start -- worst case is
+# the original race, not a switch that refuses to complete because one
+# property read never lined up.
+island_wait_for_strut() {
+  [[ "$(detect_session)" == "qtile" ]] || return 0
+  for _ in $(seq 1 40); do
+    island_strut_ready && return 0
+    sleep 0.05
+  done
+  return 1
+}
+
+island_start() {
+  if island_running; then
+    island_wait_for_strut
+    return 0
+  fi
+  [[ -x "$ISLAND_LAUNCH" ]] || die "no island launcher at $ISLAND_LAUNCH"
+  setsid -f "$ISLAND_LAUNCH" >/dev/null 2>&1 || true
+  # Wait for it rather than sleeping a guessed constant: the island takes
+  # noticeably longer to come up on a cold page cache than on a warm one, and
+  # a fixed sleep is either a stall or a false negative.
+  for _ in $(seq 1 60); do
+    if island_running; then
+      island_wait_for_strut
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+island_stop() {
+  local pid
+  pid="$(island_pid)" || true
+  [[ -n "$pid" ]] || return 0
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 40); do
+    island_running || return 0
+    sleep 0.1
+  done
+  # It ignored SIGTERM. Say so before escalating, so a hang here is visible
+  # rather than being silently papered over.
+  note "island did not exit on SIGTERM; sending SIGKILL"
+  kill -9 "$pid" 2>/dev/null || true
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+#  qtile's own bars
+# ---------------------------------------------------------------------------
+# Driven through `qtile cmd-obj -f eval` into a function that lives in
+# config.py, rather than by toggling bars from out here.
+#
+# The reason is that config.py already owns this decision and owns it in a
+# non-obvious way: apply_bar_mode() picks between the TOP bar and the BOTTOM
+# "normal user" bar according to BAR_MODE, and there are startup hooks that
+# re-apply it. Hiding a bar from outside would be immediately undone by the
+# next reload, and would also have to duplicate the top/bottom choice — two
+# owners of one arithmetic. So the file that knows keeps knowing, and this
+# only asks it to look at the state file again.
+#
+# RETURNS non-zero, never `die`s. The callers roll the state file back when
+# this fails, and `die` exits the script before they can — which is how the
+# desktop was first left disagreeing with its own state file.
+qtile_apply() {
+  command -v qtile >/dev/null 2>&1 || { note "qtile CLI not on PATH"; return 1; }
+  # The module lookup is defensive on purpose: qtile imports the config under
+  # the module name "config", but that is a detail of how it loads the file
+  # rather than a promise, and a silent AttributeError here would leave the
+  # bars in whatever state they were already in — i.e. it would look exactly
+  # like the switch having no effect.
+  local code
+  code=$(cat <<'PY'
+import sys
+m = sys.modules.get("config")
+if m is None or not hasattr(m, "bar_switch_apply"):
+    m = next(
+        (v for v in list(sys.modules.values())
+         if getattr(v, "__file__", None)
+         and str(v.__file__).endswith("qtile/config.py")
+         and hasattr(v, "bar_switch_apply")),
+        None,
+    )
+if m is None:
+    raise RuntimeError("bar_switch_apply not found in the loaded qtile config")
+m.bar_switch_apply()
+PY
+  )
+  local out
+  if ! out="$(qtile cmd-obj -o cmd -f eval -a "$code" 2>&1)"; then
+    note "qtile eval failed: $out"
+    return 1
+  fi
+  # qtile's eval returns [success, payload]; a raised exception comes back as
+  # success=false with the traceback in the payload, and the CLI still exits 0.
+  # A verification step that cannot fail loudly is not one.
+  case "$out" in
+    *Traceback*|*RuntimeError*|*AttributeError*|*"not found"*)
+      note "qtile eval raised: $out"
+      return 1 ;;
+  esac
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+#  Hyprland's own bar — the Quickshell topbar that mirrors qtile's
+# ---------------------------------------------------------------------------
+# This used to `return 1` unconditionally, and `native` was refused on
+# Hyprland, because taking the island away with nothing to replace it is
+# precisely the "no bar" outcome the rule at the top forbids. The bar exists
+# now — ../../.config/quickshell/topbar, launched by hypr/scripts/topbar.sh —
+# so the question becomes a real one: is it actually there to switch TO.
+#
+# Asked of the filesystem rather than assumed, because the answer is "no" on
+# any machine where stow has not run yet, and that is exactly when a wrong
+# answer would leave the desktop bare.
+hypr_native_available() { [[ -f "$(topbar_entry)" && -x "$TOPBAR_LAUNCH" ]]; }
+
+# Matched on the argv list rather than with `pkill -f`, for the reason
+# island_pid() gives: `pgrep -f`/`pkill -f` match this script's OWN command
+# line, which is the trap recorded in hypr/NEXT-SESSION.md's RULES.
+#
+# Matches topbar_entry() (the file), not $TOPBAR_DIR (the directory) — see
+# topbar_entry()'s own comment above for why those stopped being the same
+# argv value.
+topbar_pid() {
+  ps -eo pid=,args= | awk -v want="$(topbar_entry)" \
+    '!/awk/ { for (i = 1; i < NF; i++) if ($i == "-p" && $(i + 1) == want) { print $1; exit } }'
+}
+
+topbar_running() { [[ -n "$(topbar_pid)" ]]; }
+
+# ---- SWITCHING FILES, NOT JUST POSITION ----
+#
+# topbar_pid() matches whichever ONE file topbar_entry() currently names —
+# right for redesign-e-final.qml's own top/bottom toggle, where the file
+# never changes, only ~/.cache/topbar-position does. It stops being enough
+# the moment ~/.cache/topbar-impl itself changes (redesign-e-final.qml <->
+# shell.qml, the "Qtile" picker row): a caller writes the new impl BEFORE
+# calling `native` (so topbar_entry() already answers with the NEW file
+# by the time apply() runs), which means topbar_running()/topbar_pid()
+# look for the NEW file, find nothing, and topbar_start() launches it — on
+# top of the OLD file's process, still running, never asked to stop. Two
+# layer surfaces reserving space at once, the exact bug topbar.sh's own
+# entry_running() was written against, just for the pair of files instead
+# of one file launched twice.
+#
+# So this matches EITHER file topbar-impl could mean, and topbar_reconcile
+# below kills it only when it is NOT the one topbar_entry() wants now —
+# i.e. only when an impl switch actually happened.
+topbar_pid_any() {
+  ps -eo pid=,args= | awk -v a="$TOPBAR_DIR/redesign-e-final.qml" -v b="$TOPBAR_DIR/shell.qml" \
+    '!/awk/ { for (i = 1; i < NF; i++) if ($i == "-p" && ($(i + 1) == a || $(i + 1) == b)) { print $1; exit } }'
+}
+
+topbar_reconcile_impl() {
+  local pid want
+  pid="$(topbar_pid_any)" || true
+  [[ -n "$pid" ]] || return 0
+  want="$(topbar_entry)"
+  case "$(ps -o args= -p "$pid" 2>/dev/null)" in
+    *"$want"*) return 0 ;;  # already the file we want -- topbar_start's own no-op path
+  esac
+  note "topbar-impl changed; stopping the old file (pid $pid) before starting $want"
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 40); do
+    [[ -z "$(topbar_pid_any)" ]] && return 0
+    sleep 0.1
+  done
+  note "old topbar (pid $pid) did not exit on SIGTERM; sending SIGKILL"
+  kill -9 "$pid" 2>/dev/null || true
+}
+
+topbar_start() {
+  topbar_running && return 0
+  [[ -x "$TOPBAR_LAUNCH" ]] || { note "no topbar launcher at $TOPBAR_LAUNCH"; return 1; }
+  setsid -f "$TOPBAR_LAUNCH" >/dev/null 2>&1 || true
+  # Waited for, not slept on — same reasoning as island_start().
+  for _ in $(seq 1 60); do
+    topbar_running && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# ---- THE TreeTab SIDEBAR GOES WITH THE TOPBAR ----
+#
+# hypr/scripts/topbar.sh starts a second Quickshell instance for the sidebar,
+# because the island's shell.qml is what normally draws it and the island is
+# STOPPED while the topbar runs — so treetab and max were the same thing under
+# this bar. See tide-island-fork/treetab.qml for why it is a second entry point
+# into that config rather than a copy.
+#
+# It has to be stopped here and not left to die on its own: the island draws
+# its own sidebar, so an orphan would put a second 180 px exclusive zone on the
+# screen and the tiling area would lose 360 px with nothing visibly wrong.
+#
+# Matched on argv, like every other process lookup in this file.
+TREETAB_ENTRY="$HOME/.config/quickshell/tide-island-fork/treetab.qml"
+
+treetab_pid() {
+  ps -eo pid=,args= | awk -v want="$TREETAB_ENTRY" \
+    '!/awk/ { for (i = 1; i < NF; i++) if ($i == "-p" && $(i + 1) == want) { print $1; exit } }'
+}
+
+treetab_stop() {
+  local pid
+  pid="$(treetab_pid)" || true
+  [[ -n "$pid" ]] || return 0
+  kill "$pid" 2>/dev/null || true
+}
+
+# ---- AND THE POPUPS SHELL ----
+#
+# topbar.sh also starts the wallpaper / network / volume popups, which are
+# qtile's and which the island answers differently — under the island those
+# same keys open the island's own panels. Leaving it resident would mean two
+# shells offering the same three surfaces, and the topbar's would still be
+# taking an exclusive keyboard grab in a session that no longer has that bar.
+POPUPS_ENTRY="$HOME/.config/quickshell/tide-island-fork/popups.qml"
+
+popups_pid() {
+  ps -eo pid=,args= | awk -v want="$POPUPS_ENTRY" \
+    '!/awk/ { for (i = 1; i < NF; i++) if ($i == "-p" && $(i + 1) == want) { print $1; exit } }'
+}
+
+popups_running() { [[ -n "$(popups_pid)" ]]; }
+
+popups_stop() {
+  local pid
+  pid="$(popups_pid)" || true
+  [[ -n "$pid" ]] || return 0
+  kill "$pid" 2>/dev/null || true
+}
+
+# ---- AND ALSO STARTED, FOR qtile:native ----
+#
+# qtile/autostart.sh's own 2c block starts this same process at LOGIN when
+# bar-mode is not island — that is what gives a fresh qtile-native login the
+# theme/wallpaper sweep animation. It is a `startup_once` hook, though, so it
+# only ever fires on a true first start; switching FROM island TO native
+# mid-session via this script never re-triggers it, and the gap is silent —
+# theme-animate's own IPC probe just fails against a process that was never
+# started and falls through to a plain, unanimated theme-apply. Measured
+# live: `bar-switch native` left zero quickshell processes running.
+#
+# Not guarded on session — hyprland:native has its own equivalent resident
+# process started by topbar.sh itself, so this function is only ever called
+# from the qtile:native case below.
+popups_start() {
+  popups_running && return 0
+  [[ -f "$POPUPS_ENTRY" ]] || return 0
+  setsid -f quickshell -p "$POPUPS_ENTRY" >/dev/null 2>&1 || true
+  for _ in $(seq 1 60); do
+    popups_running && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+topbar_stop() {
+  local pid
+  treetab_stop
+  popups_stop
+  pid="$(topbar_pid)" || true
+  [[ -n "$pid" ]] || return 0
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 40); do
+    topbar_running || return 0
+    sleep 0.1
+  done
+  note "topbar did not exit on SIGTERM; sending SIGKILL"
+  kill -9 "$pid" 2>/dev/null || true
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+#  Applying a mode
+# ---------------------------------------------------------------------------
+apply() {
+  local mode="$1" session="$2"
+
+  case "$session:$mode" in
+
+    # ---- WHY THE STATE FILE IS ROLLED BACK ON FAILURE ----
+    #
+    # apply_bar_mode() in qtile's config.py READS the state file to decide
+    # what to do, so the file has to be written before qtile is asked to look
+    # at it — the mode cannot be passed as an argument without giving that
+    # decision a second owner.
+    #
+    # Which means a failed `qtile_apply` leaves a file saying "island" over a
+    # session that is still showing qtile's bar, and the next qtile restart
+    # would then hide the bar for a reason that happened minutes ago. Caught
+    # exactly that way: the island came up, the eval failed, and the desktop
+    # was left disagreeing with its own state file.
+    #
+    # So every qtile path saves the old value and puts it back if the apply
+    # does not take. `die` is not enough on its own here; it exits, and the
+    # file is what outlives the exit.
+
+    qtile:island)
+      island_start || die "the island did not come up; qtile's bar is untouched"
+      local prev="$current"
+      write_mode island
+      if ! qtile_apply; then
+        write_mode "$prev"
+        island_stop
+        die "qtile would not hide its bar, so the island was stopped and the
+             mode put back to '$prev'. The desktop is as you left it."
+      fi
+      # Island up and confirmed first, same ordering rule hyprland:island
+      # uses for topbar_stop. A popups.qml left resident from a previous
+      # qtile:native session would just be dead weight (its three panel
+      # IpcHandlers are unused under the island — qtile's own popups keep
+      # answering those keys directly), but stopping it keeps exactly one
+      # shell answering `tide applyThemeAnimated` rather than two agreeing
+      # by coincidence.
+      popups_stop
+      ;;
+
+    qtile:native)
+      # Bars back FIRST, island down second. The reverse order flickers a
+      # bar-less desktop, and if qtile_apply fails it strands one.
+      local prev="$current"
+      write_mode native
+      if ! qtile_apply; then
+        write_mode "$prev"
+        die "qtile would not show its bar; the island is still running and the
+             mode was put back to '$prev'."
+      fi
+      island_stop
+      # qtile's own bar has no theme-sweep overlay of its own — popups.qml is
+      # what theme-animate falls back to (see qtile/autostart.sh 2c). Started
+      # here too, not just at login, so a switch INTO native mid-session gets
+      # the animation immediately rather than only after the next full login.
+      popups_start || note "popups.qml did not come up; theme changes will be unanimated until next login"
+      # ---- A SECOND PASS, AFTER THE ISLAND IS ACTUALLY GONE ----
+      #
+      # The apply above ran while the island was still up, so its X11 strut
+      # was still legitimately reserved and qtile's geometry was correct FOR
+      # THAT MOMENT. Stopping it leaves the reservation behind — qtile's
+      # reserve_space() is not idempotent and its free path does not always
+      # run (see _resync_reserved_space in config.py) — and the symptom is a
+      # bar pushed ~33 px further down the screen on every switch until it is
+      # off its own margin and the desktop looks bar-less.
+      #
+      # apply_bar_mode() is idempotent and re-derives the reservation from the
+      # struts that still exist, so asking it again once the island is really
+      # gone is the whole fix. Failure here is NOT fatal: the bar is already
+      # back, this only straightens its geometry.
+      qtile_apply || note "bar is back, but its strut bookkeeping did not resettle"
+      ;;
+
+    hyprland:island)
+      island_start || die "the island did not come up; the topbar is untouched"
+      write_mode island
+      # Island up and confirmed BEFORE the topbar goes away, which is the
+      # ordering rule at the top of this file in its literal form.
+      topbar_stop
+      ;;
+
+    hyprland:native)
+      if ! hypr_native_available; then
+        die "the Hyprland topbar is not installed at $TOPBAR_DIR, so 'native'
+             would leave this session with no bar at all. The island stays.
+             If this is a fresh machine, run installScripts/stow_script.sh."
+      fi
+      # Before topbar_start's own idempotent check, which only knows about
+      # the file topbar_entry() names NOW -- see topbar_reconcile_impl's own
+      # header for why a bare topbar_start here would orphan the other file.
+      topbar_reconcile_impl
+      topbar_start || die "the topbar did not come up; the island stays"
+      write_mode native
+      island_stop
+      ;;
+
+    unknown:*)
+      die "no qtile and no Hyprland is running; nothing to switch"
+      ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+main() {
+  local action="${1:-toggle}"
+  local session current
+  session="$(detect_session)"
+  current="$(read_mode)"
+
+  case "$action" in
+    status)
+      printf 'mode=%s session=%s island=%s topbar=%s\n' \
+        "$current" "$session" \
+        "$(island_running && echo up || echo down)" \
+        "$(topbar_running && echo up || echo down)"
+      ;;
+    native|island)
+      apply "$action" "$session"
+      ;;
+    restart)
+      # Bring the CURRENT bar down first. apply()'s island_start/topbar_start
+      # are no-ops when the target is already running -- that is what makes
+      # `bar-switch island` on an island session safe to call idempotently --
+      # so calling apply(current, session) without stopping it first would
+      # not restart anything; it would see the bar already up and stop there.
+      # qtile:native has nothing to stop here: qtile's OWN bar is what
+      # "native" means in that session, and qtile_apply() inside apply() is
+      # itself the restart, not a follow-up to one.
+      case "$session:$current" in
+        hyprland:island) island_stop ;;
+        hyprland:native) topbar_stop ;;
+        qtile:island)    island_stop ;;
+      esac
+      apply "$current" "$session"
+      ;;
+    toggle)
+      if [[ "$current" == island ]]; then apply native "$session"
+      else apply island "$session"; fi
+      ;;
+    *)
+      die "usage: bar-switch [native|island|toggle|restart|status]" ;;
+  esac
+}
+
+main "$@"

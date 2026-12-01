@@ -5,6 +5,14 @@
     always_run_script = true
     monitor = 0
     follow = none
+    # Keep notifications ABOVE fullscreen clients. This is dunst 1.13's
+    # own default, set explicitly because the topbar leans on it: for a
+    # short notification (every volume/brightness OSD) redesign-e-final.qml
+    # takes over the centre pill AND closes dunst's copy -- but the pill is
+    # a Top-layer surface a fullscreen window hides, so while fullscreen it
+    # skips the close and dunst's popup IS the OSD. Drop to `top` and the
+    # media-submap keys give no feedback at all over a fullscreen app.
+    layer = overlay
     width = (260, 340)
     height = (0, 2200)
     origin = top-right
@@ -131,7 +139,7 @@
 
 [Keyboard Layout Changed!]
 
-    # Matched on BODY, not summary: keyboard_layout_watcher puts the
+    # Matched on BODY, not summary: ati-keyboard-layout-watcher puts the
     # layout name in the summary (it is the actual content), so a
     # summary matcher here would silently stop applying.
     body = "keyboard layout"

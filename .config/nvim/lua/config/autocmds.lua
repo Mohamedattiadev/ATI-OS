@@ -36,12 +36,17 @@ if sn_target then
       end
       -- detached vim.system(), never :! -- this talks to the network, and a
       -- stalled request must not freeze the editor mid-save.
-      vim.system({ vim.fn.expand("~/.config/AtiScriptsV1/simplenote_push") }, { detach = true })
+      local push_script = vim.fn.expand("~/.config/AtiScriptsV1/notes/ati-simplenote-push")
+      -- executable() guard: a rename/removal of the script must not turn a
+      -- routine :w into an ENOENT error every time this autocmd fires.
+      if vim.fn.executable(push_script) == 1 then
+        vim.system({ push_script }, { detach = true })
+      end
     end,
     desc = "Mirror TODOS.md into Simplenote",
   })
 
-  -- The other direction. qtile fires `simplenote_push --pull` when the
+  -- The other direction. qtile fires `ati-simplenote-push --pull` when the
   -- Mod+Shift+S window opens, but it cannot block the WM waiting for the
   -- network -- so the pull often lands a second or two AFTER nvim has already
   -- read the file. Without this the phone's edits sit on disk, invisible, until

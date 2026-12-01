@@ -229,13 +229,13 @@ fi
 # Skipped, not failed, when ImageMagick or the block font is absent: this
 # has to pass in a container that has neither.
 head_ "boot splash"
-if [[ ! -x .config/AtiScriptsV1/boot-splash ]]; then
+if [[ ! -x .config/AtiScriptsV1/system/boot-splash ]]; then
   skip "boot-splash not present"
 elif ! command -v magick >/dev/null 2>&1; then
   skip "no imagemagick — cannot render the name matrix"
 elif [[ ! -f /usr/share/fonts/TTF/FiraCodeNerdFontMono-Bold.ttf ]]; then
   skip "block-art font not installed — cannot render the name matrix"
-elif .config/AtiScriptsV1/boot-splash selftest >/dev/null 2>&1; then
+elif .config/AtiScriptsV1/system/boot-splash selftest >/dev/null 2>&1; then
   pass "every name in the matrix renders and fits on screen"
 else
   fail "boot-splash selftest failed — run: boot-splash selftest"
@@ -252,13 +252,13 @@ fi
 # `sudo -n` and reports a skip rather than a pass when there is no cached
 # credential. validate.sh does not prompt for a password.
 boot_root_out=""
-if [[ ! -x .config/AtiScriptsV1/boot-splash ]]; then
+if [[ ! -x .config/AtiScriptsV1/system/boot-splash ]]; then
   :
 elif ! command -v findmnt >/dev/null 2>&1; then
   skip "no findmnt — cannot resolve the running root device"
 else
   boot_root_rc=0
-  boot_root_out="$(.config/AtiScriptsV1/boot-splash verify-root 2>&1)" || boot_root_rc=$?
+  boot_root_out="$(.config/AtiScriptsV1/system/boot-splash verify-root 2>&1)" || boot_root_rc=$?
   case "$boot_root_rc" in
     0) pass "every boot entry's root= matches the running root device" ;;
     2) skip "ESP not readable without a password — boot entries unverified" ;;
@@ -303,7 +303,7 @@ fi
 # fontconfig NEVER errors on a missing family. It substitutes, silently,
 # and on this system `fc-match` answers Noto Sans CJK KR for anything it
 # does not have -- a proportional face. Every padded column in this repo
-# (the cheatsheet key columns, the wifi/bluetooth rows, rofi_docs) is
+# (the cheatsheet key columns, the wifi/bluetooth rows, ati-docs) is
 # aligned with spaces, and spaces only align in a monospace font, so a
 # substituted family does not look like a missing font. It looks like the
 # layout code is broken.
@@ -585,13 +585,13 @@ head_ "wizard steps vs docs"
 # `hintium` was added on 2026-08-05 and took the count 46 -> 47, which is
 # why screenshots and notes from 2026-08-03/04 legitimately say 46. Both
 # were right when written. Only a check keeps them right.
-_ws_src="$(sed -n '/^MOD_ORDER=(/,/^)/p' installScripts/wizard.sh)"
+_ws_src="$(sed -n '/^MOD_ORDER=(/,/^)/p' installScripts/install/lib/registry.sh)"
 if [[ -z "$_ws_src" ]]; then
   skip "wizard step count (MOD_ORDER not found)"
 else
   # shellcheck disable=SC1090,SC2154
   eval "$_ws_src"
-  _optin_src="$(grep -E '^OPTIN_MODS=\(' installScripts/wizard.sh)"
+  _optin_src="$(grep -E '^OPTIN_MODS=\(' installScripts/install/lib/registry.sh)"
   eval "$_optin_src"
   _code_ids=()
   for _id in "${MOD_ORDER[@]}"; do

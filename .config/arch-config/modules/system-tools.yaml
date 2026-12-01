@@ -14,6 +14,7 @@ packages:
   - smartmontools
   - unzip
   - zip
+  - 7zip
   - wget
   - xclip
   - xdotool
@@ -79,9 +80,9 @@ packages:
   - libxtst
   - openbsd-netcat  # the hintium client talks to its daemon over a socket
   - vte3
-  - poppler         # pdftotext, pdfinfo, pdftoppm, pdfimages — rofi_ilovepdf
-  - ghostscript     # pdf compression + repair in rofi_ilovepdf
-  # qpdf carries every page-level operation in rofi_ilovepdf: merge, split,
+  - poppler         # pdftotext, pdfinfo, pdftoppm, pdfimages — ati-ilovepdf
+  - ghostscript     # pdf compression + repair in ati-ilovepdf
+  # qpdf carries every page-level operation in ati-ilovepdf: merge, split,
   # rotate, extract/delete pages, encrypt, decrypt. It was already on this
   # machine, but ONLY as a dependency of libcupsfilters -- so it would have
   # gone the moment the print stack did, and on a machine with a different
@@ -92,29 +93,24 @@ packages:
   # its interpreter and silently drops form fields, annotations and
   # bookmarks. qpdf copies the page objects intact.
   - qpdf
-  # OCR for rofi_ilovepdf's "make text selectable". The action is hidden
+  # OCR for ati-ilovepdf's "make text selectable". The action is hidden
   # from the menu when tesseract is absent rather than failing, so this is
   # what turns the feature on. -data-eng is the language model; add
   # tesseract-data-<lang> for others.
   - tesseract
   - tesseract-data-eng
   - wl-clipboard    # wl-copy fallback in fish scripts
-  - whisper.cpp-git # voice_dictate backend (AUR)
-  # cmake is what step_whisper_fast actually builds with -- wizard.sh runs
-  # `cmake -S ... -B ...` and `cmake --build ...` with no `command -v` guard,
-  # so a missing cmake hard-fails that step rather than warning and skipping
-  # like its other failure paths do.
-  #
-  # It was never declared, and only ever arrived as a transient makedepend of
-  # whisper.cpp-git. `pacman -Qi cmake` says "Required By: None / Installed as
-  # a dependency", and it is in `pacman -Qtdq` RIGHT NOW -- meaning this
-  # repo's own Maintenance section would offer to remove it as an orphan,
-  # after which `./wizard.sh --only=whisper-fast` breaks on a machine that was
-  # working an hour earlier.
-  #
-  # `wizard.sh --audit` cannot catch this class: it compares declared against
-  # installed, and cmake IS installed here, so there is no drift to report.
-  - cmake
+  - voxtype-bin     # dictation daemon (AUR) -- Omarchy's own default voice-to-text
+                    # tool, replacing the old whisper.cpp-git/ati-voice-dictate
+                    # pipeline. wtype (its Wayland typing backend) is already
+                    # declared in wm.yaml for an unrelated feature.
+  - gtk4-layer-shell # voxtype-bin's on-screen recording OSD (voxtype-osd-gtk4)
+                     # dlopen's libgtk4-layer-shell.so.0 but the package does
+                     # NOT declare it as a dependency. Without this the daemon
+                     # still records and types, but the OSD child crash-loops
+                     # ('cannot open shared object file') and voxtype gives up
+                     # after 3 tries -- no recording indicator. Only the GTK3
+                     # gtk-layer-shell (wm.yaml) was present before.
   - yt-dlp
   - xdg-utils
   - stow

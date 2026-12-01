@@ -46,6 +46,11 @@ from scripts.brightness_control import brightness_change
 
 # from scripts.float_windows import ( float_satty, float_edit_nvim, float_imv, float_feh, float_link_preview)
 from scripts.mpv_manager import mpv_manager
+from scripts.mode_overlay import mode_overlay
+from scripts.above_fullscreen import is_promoted as _promoted_above_fullscreen
+# Imported for its hook subscriptions alone, same as above_fullscreen above --
+# see the module docstring for why a fullscreen glassy kitty needs this.
+import scripts.fullscreen_glass  # noqa: F401
 from scripts.toggle_apps import (
     toggle_qutebrowser,
     toggle_obsidian,
@@ -79,11 +84,11 @@ from libqtile.lazy import lazy
 # and nothing warns you: the desktop just looks wrong on the one axis
 # these dotfiles are supposed to keep identical across machines.
 #
-# `ui-scale` (AtiScriptsV1) computes a factor from the primary display's
+# `ati-ui-scale` (AtiScriptsV1) computes a factor from the primary display's
 # real DPI and writes it here. It is per-machine and untracked, so the
 # repo stays identical while the rendering adapts. A missing file means
 # 1.0, which is exactly the reference machine's behaviour -- so qtile
-# still starts correctly if ui-scale has never been run.
+# still starts correctly if ati-ui-scale has never been run.
 def _load_ui_scale():
     try:
         with open(os.path.expanduser("~/.cache/qtile/ui_scale")) as f:
@@ -254,7 +259,7 @@ mod2 = "mod1"  # Secondary mod = ALT
 # client into ~/.local/bin like every other tool here, all six alt+ bindings
 # and the whole Hint-Mode chord spawned a path that does not exist. lazy.spawn
 # does not surface that: the key just does nothing. Same
-# shutil.which()-then-fall-back shape _rescale_then_restart uses for ui-scale.
+# shutil.which()-then-fall-back shape _rescale_then_restart uses for ati-ui-scale.
 import shutil as _shutil  # noqa: E402  (kept next to its only use)
 
 HINTIUM = _shutil.which("hintium-hint") or os.path.expanduser(
@@ -299,9 +304,71 @@ def hintium_mode_text():
     if not name:
         return ""
     return f" {HINTIUM_MODE_LABELS.get(name, name.upper())} "
-myTerm = "kitty"  # My terminal of choice
+
+
+# What each qtile chord shows on the mode chip. Three places render this now
+# -- the Chord widget in normal_user_bar(), the one in right_side_widgets(),
+# and the fullscreen overlay in scripts/mode_overlay.py -- and it lived as two
+# byte-identical inline dicts before the third arrived, which is one copy too
+# many to keep in step by hand.
+#
+# The five popup-backed modes show only their name: each of those popups draws
+# its own hint bar listing the same keys, and repeating them here only made
+# the bar 200px wider for nothing. The modes with no popup keep their letters
+# -- for those, this chip is the only place the keys are shown.
+CHORD_CHIP_LABELS = {
+    "Resize-Mode": "󰩨   RESIZE : H, J, N",
+    "Rofi-Mode": "󰍉   ROFI : i , o , p , w , z , b , e , r , t , y , f , s , n , h ",
+    "Media-Mode": "󰕾   MEDIA : J , K , M , H , L , P ",
+    "Scratch-Mode": "󰈆   SCRATCH",
+    "Draw-Mode": "󰏫   DRAW : w , c , z , r , v , s ",
+    "Hint-Mode": "󰍽   HINT : h hint , s scroll , f search , v caret ",
+    "Lang-Switch": "   LANG : a , e , t , d ",
+    "CheatSheet-Mode": "󰆍   CHEATSHEET : k , v , f , j/k scroll , TAB , ESC ",
+    "WallpaperPicker": "󰸉   WALLPAPERS",
+    "PASSTHROUGH": "   PASSTHROUGH : ESC",
+    "PASSTHROUGH-CONFIRM": "   EXIT PASSTHROUGH ? y , n , ESC",
+    "Bluetooth-Mode": "󰂯   BLUETOOTH",
+    "Audio-Mode": "󰕾   AUDIO",
+    "Display-Mode": "󰍹   DISPLAY",
+    "Wifi-Mode": "󰤨   WIFI",
+    "Wifi-QR": "   WIFI QR : ESC to close ",
+    # NOTE: updates popup  will be used later
+    # "Updates-Mode": "󰏖   UPDATES : j , k , h , l , space , Enter , y , n , ESC",
+}
+
+
+def chord_chip_label(name):
+    """Chord name -> the text its chip shows. Unknown chords show their name."""
+    return CHORD_CHIP_LABELS.get(name, (name or "").upper())
+
+
+def _term_opacity():
+    """The same glass opacity Hyprland's $term carries, read from the
+    cache file theme-apply now writes on every theme change (session-
+    agnostic — see theme-apply's _term_opacity block). Previously myTerm
+    had no -o override at all, so a freshly spawned kitty under qtile
+    started at kitty.conf's static 0.95 (effectively opaque) no matter
+    what picom's blur was doing behind it — "the terminal glassy... same
+    like the one in hyperland" was reported against exactly that gap.
+    qtile restarts on every theme-apply run (see theme-apply's
+    smooth_restart call), so this is re-read fresh each time rather than
+    cached stale across a theme change.
+    """
+    try:
+        with open(os.path.expanduser("~/.cache/qtile/term_opacity")) as f:
+            return f.read().strip()
+    except Exception:
+        return "0.65"
+
+
+# kitty.conf's dynamic_background_opacity is what lets set-background-opacity
+# retune an already-open window later; the -o flag here only sets the
+# STARTING value, matching binds.conf's `$term = kitty -o
+# background_opacity=$term_opacity` on the Hyprland side.
+myTerm = f"kitty -o background_opacity={_term_opacity()}"  # My terminal of choice
 my2ndTerm = "alacritty"  # My terminal of choice
-myFullScreenTerm = "kitty --start-as=fullscreen"
+myFullScreenTerm = f"kitty -o background_opacity={_term_opacity()} --start-as=fullscreen"
 home = os.path.expanduser("~")
 user = (os.environ.get("USER") or os.environ.get("LOGNAME") or "").upper()
 todos_dir = os.path.expanduser(f"~/{user}TODOS")
@@ -327,6 +394,17 @@ PASSTHROUGH_CONFIRM_CHORD = None
 FLOAT_STATES = {}
 
 colors: list[list[str]] = color_schemes.active_palette()
+
+# Reported: "the border of the app follows the color of icon of layout and
+# number of workspace in the island... like the hyperland one". theme-apply's
+# accent_of_mode — the one hand-picked "signature colour" per theme, not a
+# fixed palette slot — see colors.accent_color()'s own header for the full
+# reasoning and the gruvbox measurement that proved colors[7]/colors[8]/
+# colors[3] were three different colours standing in for one concept.
+# Assigned at module scope, same as `colors` above, so it is re-read on
+# every reload_config() (bar_switch_apply, theme changes) rather than going
+# stale.
+ACCENT: str = color_schemes.accent_color()
 
 # Must follow `colors`: _chip_plate() reads the active background, and this
 # module previously set DEFAULT_CHIP_COLOR eighty lines earlier from a
@@ -375,43 +453,139 @@ def _remap_palette_value(val, slot):
     return val
 
 
-def apply_palette_live():
-    """Mutate every bar widget's palette-derived color to the new
-    palette on disk. No qtile restart, no widget re-instantiation.
+_LIVE_PALETTE_KEYS = ("bg", "fg", "bg_alt", "red", "green",
+                      "yellow", "blue", "purple", "cyan", "accent")
+_PALETTE_CACHE_FILE = os.path.expanduser("~/.cache/qtile/current_palette.json")
+_PALETTE_PREV_FILE = os.path.expanduser("~/.cache/qtile/current_palette.prev.json")
 
-    Slot map built from EVERY known preset (not just current), so a
-    decoration built with e.g. doomone hex still resolves after
-    dracula was swapped in-between: any hex → its slot index in
-    ANY preset → new palette's hex at same slot."""
-    global colors
+
+def apply_palette_live():
+    """Mutate every bar widget's + window border's palette-derived color
+    to the new palette on disk. No qtile restart, no widget
+    re-instantiation.
+
+    Reported: "the animation works but then the bar reappears and reload
+    the whole qtile can we avoid this? and just have the animiton?" —
+    measured with `vmstat 1` during a theme change: 50-70%+ CPU, run
+    queue up to 9, for the ENTIRE covered window, because a full qtile
+    restart (Python reimport, ~79 keybindings, every widget
+    reinitializing) was now happening concurrently with the reveal
+    animation, competing for the same CPU the animation needs to stay
+    smooth. Hyprland has no equivalent cost — it never restarts anything
+    for a theme change — which is exactly why its sweep never stutters.
+
+    THE BUG THIS FUNCTION HAD, per its own former docstring, kept here
+    because it explains why the fix below is shaped the way it is: hex
+    values were matched against the 20+ hardcoded `_PRESETS` tables to
+    find "which slot is this", which only works for a widget whose CURRENT
+    colour happens to appear verbatim in one of those static tables — true
+    for a preset-to-preset change, false for anything touching `wal` mode,
+    where the actual on-screen hex is wallpaper-derived and appears in NO
+    static table at all. That is likely the real shape of "visual coverage
+    across all themes proved unreliable".
+
+    Fixed by doing what the old docstring said to do: read the OUTGOING
+    palette from a snapshot theme-apply writes BEFORE overwriting
+    current_palette.json (current_palette.prev.json), and the INCOMING
+    palette from current_palette.json itself (theme-apply calls this
+    AFTER writing it). Both are the actual 9-slot-plus-accent hex values
+    that were and now are on screen, keyed by NAME, not reconstructed by
+    guessing which of 20 tables a colour might belong to — so this works
+    identically for wal-to-wal, wal-to-preset, preset-to-wal and
+    preset-to-preset alike, all four of which are the SAME operation.
+    """
+    global colors, ACCENT
+    import json
+
+    # ---- SAVE X11 INPUT FOCUS — RESTORED AT THE END ----
+    #
+    # Reported: "when i change the theme and the islend is opening i can
+    # not click on esc or q to close after the theme changed". Measured
+    # directly, isolated from theme-apply's own work entirely: open the
+    # island's theme picker (an exclusive-grab panel, focused via
+    # bin/x11-panel-focus.sh's xdotool windowfocus — qtile does not
+    # naturally give a DOCK-type window the keyboard at all), note
+    # `xdotool getwindowfocus` reads "quickshell", call THIS function
+    # alone over `qtile cmd-obj -f eval`, and focus has moved to an
+    # unrelated tiled window — no theme-apply, no dunst, no browser
+    # reload involved, so it is not any of the usual suspects for a
+    # focus-stealing redraw.
+    #
+    # The layout_all() calls below are the likely cause: they walk
+    # qtile.groups[].layouts and qtile.screens[].group to force every
+    # window border to repaint with the new accent, and a group re-layout
+    # is exactly the kind of operation qtile's own focus logic can piggy-
+    # back on (reasserting focus onto "the group's current window" as
+    # part of laying it out) — which was never a problem before, because
+    # this function only ever ran as part of a FULL RESTART, where qtile
+    # rebuilding its whole config already reset everything itself; now it
+    # runs standalone, with a manually-forced focus sitting on a window
+    # qtile's own model has no place for.
+    #
+    # Not worth chasing down to the exact qtile internal that does it:
+    # the panel's focus was already being force-applied from OUTSIDE
+    # qtile's normal model (x11-panel-focus.sh, xdotool windowfocus, not
+    # a qtile focus() call), so restoring it the same way afterward is
+    # the correct fix regardless of which call below is responsible —
+    # this function should never be in the business of deciding where
+    # the keyboard goes, only what colour things are.
+    #
+    # xdotool, not Xlib/xcffib directly: matches the exact mechanism
+    # x11-panel-focus.sh already uses for the same job, so the two stay
+    # consistent, and this file already shells out to plenty else.
+    # Cheap and safe to do unconditionally — when nothing had a grab,
+    # this reads and re-sets the same window ID, a harmless no-op.
+    _focus_before = None
+    try:
+        import subprocess as _subprocess
+        _out = _subprocess.run(
+            ["xdotool", "getwindowfocus"],
+            capture_output=True, text=True, timeout=1,
+        )
+        if _out.returncode == 0:
+            _focus_before = _out.stdout.strip()
+    except Exception:
+        _focus_before = None
+
+    if not os.path.exists(_PALETTE_PREV_FILE):
+        # First live-swap ever (or the prev snapshot was cleared): there
+        # is nothing to map FROM, so a hex-rewrite cannot be trusted.
+        # theme-apply's own restart fallback covers this one time; every
+        # run after it writes a snapshot for the next call to use.
+        return False
+    try:
+        with open(_PALETTE_PREV_FILE) as f:
+            old = json.load(f)
+        with open(_PALETTE_CACHE_FILE) as f:
+            new = json.load(f)
+    except Exception:
+        return False
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return False
+    # Direct hex -> hex, built from the two real snapshots. No slot
+    # indices, no guessing: key i in `old` maps to key i in `new` by
+    # NAME, and both are the exact strings that were/are rendered.
+    hex_to_new = {}
+    for key in _LIVE_PALETTE_KEYS:
+        oh, nh = old.get(key), new.get(key)
+        if not (isinstance(oh, str) and isinstance(nh, str)):
+            continue
+        hex_to_new[oh] = nh
+        hex_to_new[oh.lower()] = nh
+        hex_to_new[oh.upper()] = nh
+    if len(hex_to_new) < 9:      # at least the 9 core slots must have mapped
+        return False
     import importlib
     importlib.reload(color_schemes)
     new_palette_rows = color_schemes.active_palette()
-    new_flat = [row[0] if isinstance(row, (list, tuple)) else row for row in new_palette_rows]
-    # Build hex → slot index map from every registered preset + wal.
-    hex_to_slot = {}
-    presets = list(color_schemes._PRESETS.values())
-    wal = getattr(color_schemes, "Wal", None)
-    if wal:
-        presets.append(wal)
-    for pal in presets:
-        for i, row in enumerate(pal):
-            h = row[0] if isinstance(row, (list, tuple)) else row
-            if isinstance(h, str) and h not in hex_to_slot:
-                hex_to_slot[h] = i
-                hex_to_slot[h.lower()] = i
-                hex_to_slot[h.upper()] = i
-    if len(new_flat) < 9:
+    if len(new_palette_rows) < 9:
         return False
+    ACCENT = color_schemes.accent_color()
+
     def remap_hex(h):
         if not isinstance(h, str):
             return h
-        idx = hex_to_slot.get(h)
-        if idx is None:
-            idx = hex_to_slot.get(h.lower())
-        if idx is None:
-            return h
-        return new_flat[idx] if idx < len(new_flat) else h
+        return hex_to_new.get(h, hex_to_new.get(h.lower(), h))
     # Local remap function that closes over hex_to_slot/new_flat.
     def remap_value(val):
         if isinstance(val, str):
@@ -420,34 +594,13 @@ def apply_palette_live():
             typ = type(val)
             return typ(remap_value(v) for v in val)
         return val
-    # Shadow global helper with the closure version.
-    slot_map = None  # kept for API compat; unused below
-    def collect_widgets(w_list, out, seen):
-        """Recurse into WidgetBox / nested containers so children get
-        remapped too (SmartWidgetBox holds the icon widgets whose
-        foreground otherwise never updates)."""
-        for w in w_list:
-            wid = id(w)
-            if wid in seen:
-                continue
-            seen.add(wid)
-            out.append(w)
-            # WidgetBox exposes .widgets — its children may be shown
-            # when the box is open. Recurse.
-            for attr in ("widgets", "_widgets"):
-                nested = getattr(w, attr, None)
-                if isinstance(nested, (list, tuple)):
-                    collect_widgets(nested, out, seen)
-
+    # Bar BACKGROUNDS, from qtile.screens directly — there is no
+    # per-widget equivalent of this, it belongs to the Bar object itself.
     for screen in qtile.screens:
         for bar_obj in (getattr(screen, "top", None), getattr(screen, "bottom", None),
                         getattr(screen, "left", None), getattr(screen, "right", None)):
             if bar_obj is None:
                 continue
-            top_widgets = getattr(bar_obj, "widgets", None) or []
-            widgets = []
-            collect_widgets(top_widgets, widgets, set())
-            # bar background itself
             bg = getattr(bar_obj, "background", None)
             if bg:
                 new_bg = remap_value(bg)
@@ -456,35 +609,106 @@ def apply_palette_live():
                         bar_obj.background = new_bg
                     except Exception:
                         pass
-            for w in widgets:
+
+    # Widgets themselves — from qtile.widgets_map, NOT qtile.screens[].
+    # ....widgets. Reported: "some of the chips not chaning thir colors"
+    # (system_widgetbox, wallpaper_toggle, 2nd_system_widgetbox, even
+    # w_layout — a mix with no shared nesting, which was the first clue
+    # this was not a WidgetBox-recursion gap). Measured directly:
+    # `qtile.screens[0].top.widgets` had been silently replaced with 17
+    # "qtemirror"/"mirror" WRAPPER instances — a pre-existing, separately
+    # tracked bug (NEXT-SESSION.md: "bar-mode moved on its own") that
+    # reload_config()/bar_switch_apply() can trigger — so this loop was
+    # correctly finding widgets, remapping their colours, and redrawing
+    # them... and every one of them was a mirror copy, not the widget
+    # actually reachable from the name qtile itself uses everywhere else
+    # in this file (`qtile.widgets_map["w_mpris"]`, etc.). The colours
+    # never reached anything the bar actually draws from.
+    #
+    # widgets_map is qtile's own canonical name -> live widget registry,
+    # unaffected by whatever the mirror bug does to a Bar's own .widgets
+    # list, and it already includes nested WidgetBox children by their own
+    # names (confirmed live: "w_cpu"/"w_mem"/"w_updates" all present
+    # alongside "system_widgetbox") — so collect_widgets()'s manual
+    # recursion is no longer needed either; this is both the fix and a
+    # simplification.
+    # RETRIED, not just tried once: caught live, calling this exact code
+    # ONE time right after a bar-mode switch (bar-switch island, then
+    # native — reload_config() runs on each) left widgets_map-reached
+    # widgets un-updated even though this function returned True; calling
+    # it again seconds later, no other change, fixed it immediately. That
+    # points at qtile.widgets_map itself being transiently stale for a
+    # moment around a reload — reload_config() rebuilds bar widgets, and
+    # whatever repopulates the registry evidently has not always finished
+    # by the time this runs — rather than anything wrong with the remap
+    # logic itself, which is why re-running the SAME pass fixes it with
+    # no changes. Two passes, short gap, re-fetching widgets_map fresh
+    # each time so the second pass sees whatever finished settling.
+    new_accent = new.get("accent")
+    for _attempt in range(2):
+        seen_ids = set()
+        widgets = []
+        for w in qtile.widgets_map.values():
+            wid = id(w)
+            if wid in seen_ids:
+                continue
+            seen_ids.add(wid)
+            widgets.append(w)
+
+        dirty_bars = set()
+        for w in widgets:
+            for attr in _PALETTE_ATTRS:
+                if not hasattr(w, attr):
+                    continue
+                v = getattr(w, attr)
+                new_v = remap_value(v)
+                if new_v != v:
+                    try:
+                        setattr(w, attr, new_v)
+                    except Exception:
+                        pass
+            # Decorations (RectDecoration etc)
+            decs = getattr(w, "decorations", None) or []
+            for d in decs:
                 for attr in _PALETTE_ATTRS:
-                    if not hasattr(w, attr):
+                    if not hasattr(d, attr):
                         continue
-                    v = getattr(w, attr)
+                    v = getattr(d, attr)
                     new_v = remap_value(v)
                     if new_v != v:
                         try:
-                            setattr(w, attr, new_v)
+                            setattr(d, attr, new_v)
                         except Exception:
                             pass
-                # Decorations (RectDecoration etc)
-                decs = getattr(w, "decorations", None) or []
-                for d in decs:
-                    for attr in _PALETTE_ATTRS:
-                        if not hasattr(d, attr):
-                            continue
-                        v = getattr(d, attr)
-                        new_v = remap_value(v)
-                        if new_v != v:
-                            try:
-                                setattr(d, attr, new_v)
-                            except Exception:
-                                pass
-                # force redraw
-                try:
-                    w.draw()
-                except Exception:
-                    pass
+            # force redraw
+            try:
+                w.draw()
+            except Exception:
+                pass
+            bar_obj = getattr(w, "bar", None)
+            if bar_obj is not None:
+                dirty_bars.add(id(bar_obj))
+
+        # Spot-check one canonical, always-present widget rather than
+        # trusting "the loop ran" — that is exactly what returned True
+        # last time while system_widgetbox/wallpaper_toggle/
+        # 2nd_system_widgetbox/w_layout all stayed on the OUTGOING
+        # palette's hexes.
+        check = qtile.widgets_map.get("w_layout")
+        check_fg = getattr(check, "foreground", None) if check is not None else None
+        if isinstance(new_accent, str) and check_fg == new_accent:
+            break
+        if _attempt == 0:
+            time.sleep(0.15)
+    # Redraw every bar that actually owns one of the widgets just
+    # touched — walking qtile.screens for this part is fine, this is
+    # only asking "does this Bar object need a repaint", not "what
+    # widgets does it think it has".
+    for screen in qtile.screens:
+        for bar_obj in (getattr(screen, "top", None), getattr(screen, "bottom", None),
+                        getattr(screen, "left", None), getattr(screen, "right", None)):
+            if bar_obj is None or id(bar_obj) not in dirty_bars:
+                continue
             try:
                 bar_obj.draw()
             except Exception:
@@ -511,6 +735,22 @@ def apply_palette_live():
                 lay.group.layout_all()
             except Exception:
                 pass
+    # floating_layout is a SINGLE global Config attribute, not one of
+    # qtile.groups[].layouts — the loop above never reaches it. Missing
+    # this meant a floated window's border stayed the OLD accent after a
+    # live swap even once everything else had caught up.
+    float_lay = getattr(qtile.config, "floating_layout", None)
+    if float_lay is not None:
+        for attr in ("border_focus", "border_normal"):
+            if not hasattr(float_lay, attr):
+                continue
+            v = getattr(float_lay, attr)
+            new_v = remap_value(v)
+            if new_v != v:
+                try:
+                    setattr(float_lay, attr, new_v)
+                except Exception:
+                    pass
     # Also repaint focused window borders on every screen.
     for scr in qtile.screens:
         try:
@@ -520,7 +760,11 @@ def apply_palette_live():
         except Exception:
             pass
 
-    # Update global so subsequent live-swaps have correct old_flat
+    # Update the globals every widget/layout constructor reads at
+    # IMPORT time — a plain reassignment does not retroactively touch
+    # anything already built, but every consumer that matters was just
+    # updated directly above, and this is what the NEXT live-swap's
+    # snapshot-free code paths (if any get added later) would see.
     colors = new_palette_rows
     # Write marker so bash caller can detect success (qtile eval
     # can't return values from multi-statement code).
@@ -529,6 +773,26 @@ def apply_palette_live():
             f.write(str(int(time.time())))
     except Exception:
         pass
+
+    # ---- RESTORE X11 INPUT FOCUS, IF THE WORK ABOVE MOVED IT ----
+    # See the note beside _focus_before's capture at the top of this
+    # function for the full reasoning. Only re-asserts when the id
+    # actually changed, so this never fights a legitimate focus change
+    # that happens to land in the same qtile tick for an unrelated reason.
+    if _focus_before:
+        try:
+            _out = _subprocess.run(
+                ["xdotool", "getwindowfocus"],
+                capture_output=True, text=True, timeout=1,
+            )
+            _focus_after = _out.stdout.strip() if _out.returncode == 0 else None
+            if _focus_after and _focus_after != _focus_before:
+                _subprocess.run(
+                    ["xdotool", "windowfocus", _focus_before],
+                    timeout=1,
+                )
+        except Exception:
+            pass
     return True
 
 # NOTE:
@@ -781,18 +1045,746 @@ def passthrough_off(qtile):
 
 
 #
-def apply_bar_mode():
-    for s in qtile.screens:
-        if BAR_MODE == "top":
-            if s.bottom and s.bottom.is_show():
-                s.bottom.show(False)
-            if s.top and not s.top.is_show():
-                s.top.show(True)
+BAR_SWITCH_STATE_FILE = os.path.expanduser("~/.cache/bar-mode")
+
+
+def bar_switch_mode():
+    """"native" or "island" — which BAR this desktop is currently wearing.
+
+    Written by AtiScriptsV1/bar/bar-switch, read here and by the Hyprland session,
+    so the choice survives a logout and follows you between the two WMs. See
+    that script's header for why it is a file and not a flag.
+
+    Defaults to "native" on anything unreadable or unrecognised, which is the
+    safe end: qtile's own bar is the one that is definitely there, whereas
+    defaulting to "island" on a corrupt file would hide the bar and rely on a
+    separate process having come up to replace it.
+    """
+    try:
+        with open(BAR_SWITCH_STATE_FILE) as fh:
+            mode = fh.read().strip()
+    except OSError:
+        return "native"
+    return mode if mode in ("native", "island") else "native"
+
+
+# ---- THE CHORDS THE ISLAND OWNS WHILE IT IS THE BAR ------------------------
+#
+# ati-bar-action already gives ONE KEY TWO ANSWERS for anything that is a single
+# action. These five are the other shape: qtile answers them with a stateful
+# CHORD -- a mode you enter, drive with j/k, and leave -- while the island
+# answers with a self-contained panel that does its own navigation. A chord
+# cannot be "routed" by ati-bar-action, because entering it is a qtile-internal
+# transition that never runs a command.
+#
+# Reported as "win+p then b for bluetooth not working, and audio and display
+# and calculator should show the island ones". They were not broken: they were
+# faithfully opening qtile's OWN popups, which is exactly right when qtile's
+# bar is up and exactly wrong when the island is.
+#
+# Keyed by chord NAME rather than by key, so this keeps working if the keys
+# move -- and every one of these popups is already opened from an
+# `enter_chord` hook testing that same name, so the guard and the takeover
+# below hang off one fact.
+_ISLAND_CHORD_TWINS = {
+    "Bluetooth-Mode": "toggleBluetoothPanel",
+    "Wifi-Mode": "toggleWifiPanel",
+    "Audio-Mode": "toggleAudioPanel",
+    "Display-Mode": "toggleDisplayPanel",
+    "WallpaperPicker": "toggleWallpaperPicker",
+    # The island's cheatsheet is one panel with a sheet SWITCHER in it (Tab
+    # cycles hypr/vim/fish/island/docs), so the whole chord hands over and
+    # nothing is lost -- where qtile needs a key per sheet, the island needs
+    # none.
+    "CheatSheet-Mode": "showCheatsheet docs",
+}
+
+
+def island_owns_chord(chord_name):
+    """Should this chord hand over to the island instead of running itself?"""
+    return chord_name in _ISLAND_CHORD_TWINS and bar_switch_mode() == "island"
+
+
+def island_or(action, native):
+    """One key, two answers, where the NATIVE half is a qtile-internal call.
+
+    DO NOT DELETE AS UNUSED. It is referenced from inside `keys` as
+    `island_or(...)` in the Key() constructors below, which a static "is this
+    name called anywhere" pass can miss -- this definition was stripped once
+    while three call sites remained, leaving a config that compiles and then
+    fails on the next reload with NameError, i.e. a session with no
+    keybindings at all.
+
+    ati-bar-action is the right tool whenever both halves are commands a shell can
+    run. It is the wrong tool for these, for two different reasons:
+
+      * qtile's widget boxes and its calculator scratchpad are not commands at
+        all -- they are `lazy.widget[...]` / ScratchPad calls inside this
+        process, and there is nothing for a script to exec.
+      * ati-bar-action's `bar` target does have a native branch, but it talks to
+        the HYPRLAND session's Quickshell topbar (`topbar_call`). Routing
+        qtile's widget-box keys through it would address a shell that is not
+        running in this session and silently do nothing.
+
+    So the fork happens here instead, on the same `~/.cache/bar-mode` the rest
+    of the system reads. `native` is called with qtile.
+    """
+    def _dispatch(qtile):
+        if bar_switch_mode() == "island":
+            qtile.spawn("ati-bar-action tide %s" % action)
         else:
-            if s.top and s.top.is_show():
-                s.top.show(False)
-            if s.bottom and not s.bottom.is_show():
-                s.bottom.show(True)
+            native(qtile)
+
+    return lazy.function(_dispatch)
+
+
+# ---- THE ISLAND'S LAYOUT INDICATOR, FED FROM THIS SESSION -------------------
+#
+# The island already HAS a CurrentLayout readout -- SwipeLyricsLayer's
+# `layoutGlyph`, fed by qml/common/LayoutState.qml, which watches
+# $XDG_RUNTIME_DIR/hypr-layouts/current and draws one of three glyphs for
+# monadtall / max / treetab. Nothing was missing from the island itself.
+#
+# What was missing is a WRITER in this session. That file is written by
+# hypr/scripts/layout-cycle.sh, which only runs under Hyprland, so under qtile
+# it never appeared -- the directory did not even exist -- and LayoutState
+# correctly drew nothing, forever. Reported as "the island should have an icon
+# of layout".
+#
+# The names need no translation: layout-cycle.sh took ITS vocabulary from
+# qtile ("monadtall", "max", "treetab"), so `layout.name` here is already
+# exactly what LayoutState.known tests for.
+_ISLAND_LAYOUT_FILE = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "hypr-layouts", "current"
+)
+
+
+_ISLAND_KEYBOARD_FILE = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "hypr-layouts", "keyboard"
+)
+
+
+def publish_keyboard_to_island(layout):
+    """Tell the island which keyboard layout is live.
+
+    The island's language readout (KeyboardLayoutTracker -> SwipeLyricsLayer's
+    `langCode`) learns the layout from Hyprland's device list, which does not
+    exist here. Under qtile the layout is whatever set_kb() last handed to
+    setxkbmap, so this session is the authority and simply says so.
+
+    Event-driven rather than polled: the Hyprland path has a socket to listen
+    to and falls back to a 30 s re-sync, and a language indicator that takes up
+    to 30 seconds to notice you switched alphabet is not worth drawing.
+
+    The tracker's own rule still applies on the other end -- "us"/"gb" are
+    written here like any other value, and it is the tracker that decides
+    English says nothing.
+    """
+    try:
+        os.makedirs(os.path.dirname(_ISLAND_KEYBOARD_FILE), exist_ok=True)
+        tmp = _ISLAND_KEYBOARD_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(str(layout))
+        os.replace(tmp, _ISLAND_KEYBOARD_FILE)
+    except OSError:
+        pass
+
+
+def publish_layout_to_island(*_args):
+    """Write the current layout's name where the island's indicator reads it.
+
+    No trailing newline, matching layout-cycle.sh's `printf '%s'`: applyText()
+    trims anyway, but the file is a contract shared with the other session and
+    matching it byte for byte means the two cannot drift.
+
+    Written atomically. LayoutState watches the path with watchChanges, so a
+    reader can wake on a half-written file; a rename cannot be seen partially.
+    """
+    try:
+        name = qtile.current_group.layout.name
+    except Exception:
+        return
+    try:
+        os.makedirs(os.path.dirname(_ISLAND_LAYOUT_FILE), exist_ok=True)
+        tmp = _ISLAND_LAYOUT_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(str(name))
+        os.replace(tmp, _ISLAND_LAYOUT_FILE)
+    except OSError:
+        # A readout that cannot be written is not worth taking the session
+        # down for, and the indicator's own failure mode is to draw nothing.
+        pass
+
+
+# The dock windows, cached. get_wm_type() is an X property fetch, and asking
+# it for all ~17 managed windows on every focus change cost 11.4 ms per call,
+# measured -- most of a frame, on qtile's main loop, every time you switched
+# window. The set only changes when a dock is mapped or unmapped, so it is
+# rebuilt from those events instead.
+_DOCK_WIDS = set()
+
+# Windows that stayed above a dock even after being asked to move. Some
+# genuinely belong there: qtile ranks SCRATCHPAD windows above docks (see
+# get_layering_information), and anything the user has kept-above is deliberate.
+# Without this memo those windows are "offenders" forever, so every focus
+# change re-ran change_layer() on them and cost 7-20 ms for no change.
+_STICKY_ABOVE = set()
+
+
+def refresh_dock_wids():
+    """Rebuild the cached set of dock window ids."""
+    global _DOCK_WIDS
+    # A new or closed client is a reason to give everything another chance:
+    # the window that would not move may be gone, or a new one may need it.
+    _STICKY_ABOVE.clear()
+    found = set()
+    for win in list(getattr(qtile, "windows_map", {}).values()):
+        try:
+            if win.window.get_wm_type() == "dock":
+                found.add(win.window.wid)
+        except Exception:
+            continue
+    _DOCK_WIDS = found
+
+
+def restack_docks():
+    """Push any window that has drifted above a dock back under it.
+
+    ---- WHY THE ISLAND'S POPUPS OPENED UNDERNEATH YOUR WINDOWS ----
+
+    qtile implements the EWMH stacking order properly -- see
+    _Window.get_layering_information(), which puts _NET_WM_TYPE_DOCK and
+    _NET_WM_STATE_ABOVE in a layer above ordinary windows. The island's
+    surfaces are managed Statics carrying both, so they belong on top.
+
+    What is missing is that nothing RE-RUNS that decision for a window that is
+    already on screen. Measured, bottom to top:
+
+        kitty | ISLAND | kitty | kitty | qdrop
+
+    This did not show before because the island's window used to be a 44 px
+    strip with a 203 px reserved gap under it, so it never overlapped anything
+    and could not be seen to be underneath. Closing that gap, and sizing the
+    window to the screen to stop the resize flicker, is what made a real and
+    pre-existing stacking bug visible.
+
+    ---- AND WHY IT RE-LAYERS THE *WINDOWS*, NOT THE DOCKS ----
+
+    Calling change_layer() on the dock does nothing useful. With two dock
+    windows the `same` list has two entries, so the method resolves its
+    sibling to the dock itself and takes its "just fix stragglers" path, which
+    only considers windows in `group.windows` -- and a Static's `.group` is
+    None, so that list is the CURRENT group's, not the whole stack. Measured:
+    calling it on the island left the order unchanged, while calling it on the
+    offending terminal put that terminal straight under the island. That is
+    also exactly what qtile itself does on focus, which is why focusing a
+    window has always fixed this by accident.
+
+    Only the windows actually mis-stacked are touched. Re-layering everything
+    would reshuffle the stack -- in the `moved == 0` branch each call moves a
+    window up one position within its own layer, so sweeping the whole group
+    would quietly reorder your windows on every focus change.
+
+    ---- AND IT HAS TO BE CHEAP ----
+
+    This runs on every focus change. The first version asked X for each
+    window's type every time and cost 11.4 ms a call; now the dock ids are
+    cached and the usual outcome -- nothing is mis-stacked -- costs one
+    query_tree and no X writes at all.
+    """
+    if not _DOCK_WIDS:
+        return
+    try:
+        stack = list(qtile.core._root.query_tree())
+    except Exception:
+        return
+    if len(stack) < 2:
+        return
+
+    index = {wid: i for i, wid in enumerate(stack)}
+    live_docks = [d for d in _DOCK_WIDS if d in index]
+    if not live_docks:
+        return
+
+    # The TOPMOST dock, not the lowest. The island owns two dock windows and
+    # one of them is the 1 px exclusive-zone reserver, which sits near the
+    # bottom of the stack quite legitimately. Anchoring on the lowest made
+    # almost every window an "offender" on every call, so the work repeated
+    # forever and never converged -- 13-20 ms per focus change. What actually
+    # has to be true is that no client sits above the dock that is drawing.
+    floor = max(index[d] for d in live_docks)
+    windows = getattr(qtile, "windows_map", {})
+    # REAL CLIENTS ONLY. windows_map also holds qtile's own Internal, Systray
+    # and Icon windows -- its bar infrastructure -- and those were the reason
+    # this never settled: change_layer() cannot move them, so every call found
+    # the same "offenders" and re-did the same work, 11-17 ms each time, on
+    # every focus change. They are also not something a dock should be above.
+    offenders = [
+        wid for wid, i in index.items()
+        if i > floor
+        and wid not in _DOCK_WIDS
+        and wid not in _STICKY_ABOVE
+        and wid in windows
+        and type(windows[wid]).__name__ == "Window"
+    ]
+    if not offenders:
+        return
+
+    for wid in offenders:
+        try:
+            windows[wid].change_layer()
+        except Exception:
+            # Windows die between the listing and the call; an ordinary race.
+            continue
+
+    # Whatever did not move belongs where it is. Remember it, so the next
+    # focus change costs one query_tree and nothing else.
+    try:
+        after = {wid: i for i, wid in enumerate(qtile.core._root.query_tree())}
+    except Exception:
+        return
+    live_after = [d for d in _DOCK_WIDS if d in after]
+    if not live_after:
+        return
+    ceiling = max(after[d] for d in live_after)
+    for wid in offenders:
+        if after.get(wid, -1) > ceiling:
+            _STICKY_ABOVE.add(wid)
+
+
+_NESW_TO_LRTB = {0: 2, 1: 1, 2: 3, 3: 0}
+
+
+def _on_screen(win, screen):
+    """Is this window claiming space on this screen?
+
+    ---- WHY NOT `win.screen is screen` ----
+
+    That was the test, and it is wrong across a config reload, silently and in
+    the direction that loses the island's strut entirely.
+
+    reload_config() builds NEW Screen objects, but a dock that was managed
+    before the reload keeps pointing at the OLD one. The identity test then
+    matches nothing, the live strut total comes out 0, and
+    _resync_reserved_space() concludes that the 33 px the island is visibly
+    claiming is stale bookkeeping to be cleared. Windows tile from y=0 and the
+    island sits on top of them.
+
+    Measured directly after a reload, with the island up and its strut intact:
+
+        w.screen is qtile.screens[0]  ->  False
+        w.screen.index                ->  0
+        qtile.screens[0].index        ->  0
+
+    The index is the identity that survives a reload, so it is the one to ask.
+    A dock whose screen was cleared entirely is attributed to the only screen
+    when there is only one — which is the single-monitor case, where it cannot
+    belong anywhere else.
+    """
+    win_screen = getattr(win, "screen", None)
+    if win_screen is screen:
+        return True
+    if win_screen is None:
+        return len(getattr(qtile, "screens", [])) == 1
+    return getattr(win_screen, "index", None) == getattr(screen, "index", object())
+
+
+def _resync_reserved_space():
+    """Re-derive each bar's strut reservation from the struts that still exist.
+
+    ---- THE LEAK, AND WHY IT IS OURS TO CLEAN UP ----
+
+    The island under X11 is a DOCK: it publishes _NET_WM_STRUT_PARTIAL so
+    windows do not tile underneath it. qtile answers that in
+    Qtile.reserve_space(), whose own docstring says:
+
+        "The requested space is added to space reserved previously: repeated
+         calls to this method are not idempotent."
+
+    and Bar.adjust_reserved_space() accumulates it into the bar's margin.
+    Nothing reconciles the total against reality: _Window.update_strut() calls
+    reserve_space() again on every _NET_WM_STRUT_PARTIAL PropertyNotify
+    WITHOUT first freeing what it reserved last time, and Qtile.unmanage()
+    frees only once, only for a base.Static, and only if c.screen is still set.
+
+    So every island start/stop cycle leaves a little behind. Measured over
+    three switch cycles in a nested X server, with the island NOT running at
+    the end:
+
+        cycle 1   fullsize 38 -> 71    reserved [33, 0, 0, 0]
+        cycle 2            -> 104      reserved [66, 0, 0, 0]
+        cycle 3            -> 137      reserved [99, 0, 0, 0]   screen dy 137
+
+    The bar was correctly un-hidden every time and was simply 99 px down the
+    screen, off the top of its own margin, which is why the desktop looked
+    bar-less rather than broken.
+
+    This does NOT zero the reservation blindly — a legitimate second dock
+    would lose its space. It sums the struts of the windows that are actually
+    alive on each screen and makes the bookkeeping agree with them, so the
+    correct answer is reached whether the leak is ours, someone else's, or
+    absent entirely.
+    """
+    # Imported here rather than at module scope to match the rest of this
+    # file, which does the same (see the reload helper further down).
+    from libqtile.log_utils import logger
+
+    changed = False
+    for s in getattr(qtile, "screens", []):
+        for i, side in enumerate(("top", "right", "bottom", "left")):
+            gap = getattr(s, side, None)
+            reserved = getattr(gap, "_reserved_space", None)
+            if gap is None or not reserved:
+                continue
+            edge = _NESW_TO_LRTB[i]  # Gap margins are NESW; struts are LRTB.
+            live = 0
+            for w in getattr(qtile, "windows_map", {}).values():
+                rs = getattr(w, "reserved_space", None)
+                if rs and _on_screen(w, s):
+                    live += rs[edge]
+            if reserved[i] != live:
+                logger.warning(
+                    "bar-switch: %s bar reserved %s px of strut but only %s px "
+                    "is claimed by a live window; correcting",
+                    side, reserved[i], live,
+                )
+                reserved[i] = live
+                gap._reserved_space_updated = True
+                gap._configured = False
+                changed = True
+
+    # Only when something actually drifted. reconfigure_screens() is the call
+    # that makes _configure() run again and recompute the bar's y and fullsize
+    # from the corrected reservation; without it the numbers are fixed and the
+    # bar is still drawn in the wrong place.
+    if changed:
+        try:
+            qtile.reconfigure_screens()
+        except Exception:
+            # Never let bookkeeping repair take the bar down with it: a bar in
+            # the wrong place is recoverable, an exception out of
+            # apply_bar_mode() leaves it hidden.
+            logger.exception("bar-switch: reconfigure_screens() failed")
+
+
+def _bar_set_visible(b, want):
+    """Show or hide one bar, without trusting Bar.is_show().
+
+    ---- WHY is_show() CANNOT BE THE GUARD ----
+
+    libqtile's Bar.is_show() is `return self.fullsize != 0`, and Bar.show()
+    is a no-op unless `is_show != self.is_show()`. That pairing is only sound
+    while nothing else writes fullsize -- and Bar._configure() does:
+
+        self.fullsize += margin[0] + margin[2]
+
+    So a bar that is hidden (fullsize == 0) and then survives ANY reconfigure
+    -- a screen change, reserved-space update, or a plain reload -- comes back
+    with fullsize == the margins. is_show() then answers True for a bar whose
+    window is still hidden, show(True) sees no change to make, and the bar can
+    never be brought back for the rest of the session.
+
+    Measured exactly that way while testing bar-switch in a nested X server:
+    after hiding both bars and asking for them back, the desktop was BLACK --
+    no bar and no island -- while qtile reported
+
+        top.is_show() -> True      top.window.hidden -> True
+        fullsize 38 -> 71          screen dy 0 -> 71
+
+    i.e. the bar had been reconfigured twice while hidden, each pass adding its
+    margins, and every one of those passes made is_show() a little more wrong.
+
+    The window's own `hidden` flag is the thing that is actually true, so it is
+    what this asks. When the two disagree and we want the bar BACK, fullsize is
+    forced to 0 first so that show(True) sees a real transition and restores
+    _saved_size -- the value Bar.show() itself stashed at hide time.
+
+    This also fixes the same latent bug in the top/bottom toggle, which has
+    always been one monitor hotplug away from losing a bar the same way.
+    """
+    if b is None:
+        return
+    win = getattr(b, "window", None)
+    if win is None:
+        return
+    hidden = bool(getattr(win, "hidden", False))
+    if want and hidden:
+        if b.is_show():
+            # is_show() is lying. Make the transition real.
+            b.fullsize = 0
+        b.show(True)
+    elif not want and not hidden:
+        b.show(False)
+
+
+def _clamp_hidden_bar_space():
+    """Make a HIDDEN bar reserve exactly the space other docks asked for.
+
+    ---- THE GAP AT THE TOP OF THE SCREEN, AND WHY IT HAS TWO WRONG VALUES ----
+
+    A hidden bar has no correct `fullsize` in libqtile, because two different
+    pieces of it disagree and each one wins at a different moment:
+
+      * `Bar.show(False)` sets `fullsize = 0`. That drops the bar's own 28 px
+        and its 10 px of margins, which is right -- and it also drops the
+        island's 33 px strut reservation, which is NOT. Windows then tile from
+        y=0, underneath the island.
+
+      * `Gap._configure()` recomputes `fullsize = size + margins + reserved`
+        and knows nothing about `hidden`, so ANY reconfigure -- a screen
+        change, a reserved-space update, a plain reload -- brings the hidden
+        bar's own 38 px back. Windows then start 38 px lower than they should.
+
+    Both were observed on this session within a minute of each other, at
+    `dy=0` and `dy=71`, with the bar invisible the whole time. Neither is
+    stable, because which one you get depends on whether a reconfigure has
+    happened since the last hide.
+
+    The value that is actually correct while hidden is the reservation ALONE:
+    the space genuinely claimed by docks (the island), and nothing belonging
+    to the bar that is not on screen. `Screen.dy` is a live property over
+    `top.fullsize`, so assigning it here moves the tiling area immediately;
+    only a re-layout is needed to make windows follow.
+
+    ---- AND IT RE-ASSERTS THE UNMAP, BECAUSE RECONFIGURE UNDOES IT ----
+
+    `reconfigure_screens()` — which _resync_reserved_space() has to call to
+    make a corrected reservation take effect — puts the bar's window back on
+    screen, and does NOT clear `window.hidden`. So qtile ends up believing a
+    bar is hidden while X has it mapped and painted:
+
+        top.window.hidden  ->  True
+        xprop WM_STATE     ->  Normal        (1346x28 at 10,38)
+
+    and the qtile bar is drawn straight through the island. `_bar_set_visible`
+    cannot fix this on its own — it trusts `hidden`, sees True, and concludes
+    there is nothing to do. Since X unmapping an already-unmapped window is
+    harmless, the cheap correct move is to just say it again every time.
+    """
+    changed = False
+    for s in getattr(qtile, "screens", []):
+        # NESW, matching Bar._reserved_space's own indexing.
+        for i, side in enumerate(("top", "right", "bottom", "left")):
+            b = getattr(s, side, None)
+            if b is None:
+                continue
+            win = getattr(b, "window", None)
+            # A Gap (no window) is already nothing but reservation, and a
+            # VISIBLE bar must keep its size -- this is only about the ones
+            # that are hidden and still charging rent.
+            if win is None or not getattr(win, "hidden", False):
+                continue
+
+            # Say "hidden" to X again, in case a reconfigure re-mapped it.
+            try:
+                win.hide()
+            except Exception:
+                from libqtile.log_utils import logger
+                logger.exception("bar-switch: re-hiding the %s bar failed", side)
+
+            reserved = getattr(b, "_reserved_space", None) or [0, 0, 0, 0]
+            if b.fullsize != reserved[i]:
+                b.fullsize = reserved[i]
+                changed = True
+
+    if changed:
+        for s in getattr(qtile, "screens", []):
+            if getattr(s, "group", None):
+                s.group.layout_all()
+
+
+def reconcile_bar_space():
+    """Repair both halves of the strut bookkeeping, then re-tile.
+
+    Called from apply_bar_mode() and from the client hooks below. Cheap
+    enough to run on every managed/killed client: it walks the screens and
+    windows_map and does nothing at all unless a number actually drifted.
+    """
+    _resync_reserved_space()
+    _clamp_hidden_bar_space()
+
+
+def apply_bar_mode():
+    # ---- ISLAND MODE HIDES BOTH BARS ----
+    #
+    # This is deliberately folded into apply_bar_mode() rather than given its
+    # own function, because this is already the ONE owner of "which qtile bar
+    # is on screen": BAR_MODE picks top vs bottom, three startup/reload hooks
+    # re-apply it, and passthrough mode swaps it and swaps it back. A second
+    # owner hiding bars from outside would be undone by the next reload.
+    #
+    # Folding it in also buys the startup case for nothing: apply_bar_on_startup
+    # and apply_bar_on_reload_startup already call this, so a qtile session
+    # that begins in island mode comes up bar-less without a new hook, and
+    # `mod+shift+r` does not resurrect the bar underneath the island.
+    #
+    # BAR_MODE is still honoured while hidden — it decides which bar comes
+    # BACK when you switch to native, so toggling top/bottom inside island
+    # mode is a no-op you will see the effect of later, not a lost keypress.
+    # Reconcile strut bookkeeping BEFORE deciding geometry: the island is a
+    # dock, qtile's reserve_space() is not idempotent, and the leak shows up
+    # as a bar pushed progressively down the screen. See the docstring.
+    _resync_reserved_space()
+
+    # Every show/hide goes through _bar_set_visible(); see its docstring for
+    # why `if ... is_show()` was not a safe guard and how it lost a bar.
+    if bar_switch_mode() == "island":
+        for s in qtile.screens:
+            _bar_set_visible(s.top, False)
+            _bar_set_visible(s.bottom, False)
+        # AFTER hiding, not before: Bar.show(False) zeroes fullsize and takes
+        # the island's own strut reservation down with it, so the clamp has to
+        # run once the hiding is done to put that 33 px back. Without this the
+        # desktop tiles from y=0 and the island sits on top of your windows.
+        _clamp_hidden_bar_space()
+        # LAST. _clamp_hidden_bar_space() ends in group.layout_all(), which
+        # restacks every window in the group and drops the island back under
+        # them -- so restacking before this point is undone by it. Measured
+        # exactly that way: the island was on top after change_layer() and
+        # under a terminal again after the next reload.
+        refresh_dock_wids()
+        restack_docks()
+        return
+
+    for s in qtile.screens:
+        want_top = BAR_MODE == "top"
+        _bar_set_visible(s.bottom, not want_top)
+        _bar_set_visible(s.top, want_top)
+
+    # The bar that did NOT win is hidden, and a hidden bar still charges for
+    # its size and margins after any reconfigure — see _clamp_hidden_bar_space.
+    # In native mode that is a 38 px band of dead screen at the opposite edge.
+    _clamp_hidden_bar_space()
+    restack_docks()
+
+    # ---- AND THEN MAKE IT PAINT ----
+    #
+    # Un-hiding the window is not the same as filling it. Both bars here are
+    # drawn on a TRANSPARENT background (#11111b00 for the top one), so all
+    # the visible pixels belong to widgets — and a bar that is mapped at the
+    # right geometry with unpainted widgets is indistinguishable from no bar
+    # at all. Measured across three switch cycles with the geometry already
+    # correct (y=5, fullsize=38, reserved zeroed, hidden=False): the first
+    # cycle repainted from the expose event and the second and third came back
+    # completely black.
+    #
+    # Deferred rather than immediate, and that is the half that matters. At
+    # this point reconfigure_screens() may still be in flight; drawing now
+    # paints widgets that are about to be re-laid-out, which is what made the
+    # repaint look intermittent rather than absent. The delay matches
+    # _requeue_bar_draw()'s, which exists for the same reason further down.
+    qtile.call_later(0.3, _draw_visible_bars)
+
+
+def _draw_visible_bars():
+    """Repaint every bar that is currently mapped.
+
+    Guarded exactly like _center_top_groupbox(): a bar caught mid-teardown has
+    had its window destroyed and its widgets finalized while screen.top still
+    points at it, and draw() on finalized widgets raises.
+    """
+    for s in getattr(qtile, "screens", []):
+        for side in ("top", "bottom"):
+            b = getattr(s, side, None)
+            if b is None or getattr(b, "window", None) is None:
+                continue
+            if not getattr(b, "_configured", False):
+                continue
+            if getattr(b.window, "hidden", False):
+                continue
+            widgets = getattr(b, "widgets", None)
+            if not widgets or any(not getattr(w, "configured", False) for w in widgets):
+                continue
+            # EACH WIDGET, then the bar. Bar.draw() only composites what the
+            # widgets have already recorded, so on its own it repainted
+            # nothing: after a hide/show the only chip that came back was the
+            # Clock, and only because its own one-second timer fired and
+            # redrew it. Everything else stayed blank until its poll interval
+            # came round, which for CheckUpdates is minutes.
+            #
+            # So the widgets are asked directly. b.draw() still follows, to
+            # composite the result and to fix up the bar's own background.
+            try:
+                for w in widgets:
+                    try:
+                        w.draw()
+                    except Exception:
+                        # One broken widget must not cost the whole bar its
+                        # repaint — that would turn a chip-sized bug into the
+                        # bar-less desktop this whole path exists to avoid.
+                        from libqtile.log_utils import logger
+                        logger.exception(
+                            "bar-switch: widget %s failed to repaint",
+                            type(w).__name__,
+                        )
+                b.draw()
+            except Exception:
+                from libqtile.log_utils import logger
+                logger.exception("bar-switch: repaint of the %s bar failed", side)
+
+
+def bar_switch_apply():
+    """Re-read ~/.cache/bar-mode and show/hide qtile's bars accordingly.
+
+    The entry point AtiScriptsV1/bar/bar-switch calls over `qtile cmd-obj -f eval`.
+    It is a separate name from apply_bar_mode() only so that the script has a
+    stable thing to look for — the eval checks `hasattr(m, "bar_switch_apply")`
+    to find the right module, and pointing that at a name this specific means
+    it cannot latch onto some other loaded module that happens to have an
+    apply_bar_mode.
+
+    ---- COMING BACK TO THE BAR NEEDS A REBUILD, NOT AN UN-HIDE ----
+
+    Hiding is cheap and works: show(False) on both bars, done, and the island
+    takes over. Coming BACK does not, and this cost a long measurement to pin
+    down, so the result is recorded rather than the theory.
+
+    After a switch to island and back, with every guard satisfied —
+
+        window mapped (X map_state=2), hidden=False, _configured=True,
+        y=5, fullsize=38, reserved space corrected back to [0,0,0,0],
+        all 17 widgets .configured, no exception from draw()
+
+    — the bar was still BLANK. Calling widget.draw() on all seventeen and
+    then Bar.draw() painted nothing. The only chip that ever came back was
+    the Clock, and only because its own one-second timer redrew it; the
+    others reappeared one at a time as their poll intervals came round.
+
+    What DID work, immediately and exactly:
+
+        reconfigure_screens()   -> still blank
+        reload_config()         -> mean pixel value 0.04786, against a
+                                   pre-switch baseline of 0.04788
+
+    So the widgets' drawers do not survive their bar's window being
+    unmapped, and nothing short of rebuilding them brings the bar back. A
+    reload is a heavier operation than a show(), but it is one this desktop
+    already performs routinely — theme-apply does it on every palette
+    change, and mod+shift+r is a reload — and layout state is preserved
+    across it by the save/restore either side of this file.
+
+    Only on the way back, and only when a bar is actually hidden: the island
+    direction and the ordinary top/bottom toggle keep the cheap path.
+    """
+    if bar_switch_mode() != "native":
+        apply_bar_mode()
+        return
+
+    hidden = any(
+        getattr(getattr(b, "window", None), "hidden", False)
+        for s in getattr(qtile, "screens", [])
+        for b in (s.top, s.bottom)
+        if b is not None
+    )
+    if not hidden:
+        apply_bar_mode()
+        return
+
+    # reload_config() re-runs this file, and the startup hook calls
+    # apply_bar_mode() on the way out — which reads the same state file and
+    # settles the top/bottom choice. So this is not "reload and hope"; the
+    # mode is still applied, just by freshly built bars.
+    qtile.reload_config()
 
 
 @hook.subscribe.startup_complete
@@ -804,6 +1796,162 @@ def apply_bar_on_startup():
 def apply_bar_on_reload_startup():
     # Fires on both initial start and after reload_config; ensures single-bar mode
     qtile.call_later(0.05, apply_bar_mode)
+
+
+# ---- THE ISLAND STARTING OR STOPPING MUST RECONCILE THE STRUT BOOKKEEPING ----
+#
+# Every island start leaks 33 px of reserved space, because
+# Qtile.reserve_space() ADDS ("repeated calls to this method are not
+# idempotent" — its own docstring) and nothing frees the previous claim
+# unless unmanage() happens to catch a Static with its screen still set.
+#
+# Measured on this session: after five island restarts the top bar's
+# reservation had grown to [165, 0, 0, 0] — five times 33 — and the desktop
+# had a 203 px band of dead space across the top with no bar in it. Reported
+# as "a lot of space of screen eaten, a big gap".
+#
+# apply_bar_mode() already repairs this, but it only runs on a BAR MODE
+# change, and an island restart is not one — the island is restarted by
+# bar-switch, by a crash, and by every edit to the fork during development,
+# none of which touch ~/.cache/bar-mode. So the repair is bound to the events
+# that actually change the dock population instead.
+#
+# Deferred by a beat: the strut is set by the client shortly AFTER the window
+# is managed, so reconciling in the same turn reads the state from before it
+# arrives and concludes, wrongly, that nothing is claimed.
+# apply_bar_mode() rather than reconcile_bar_space(), because repairing the
+# reservation is only half of it: _resync_reserved_space() has to call
+# reconfigure_screens() to make the corrected number take effect, and that
+# call RE-MAPS the hidden bars. Fixing the arithmetic without re-asserting the
+# mode leaves qtile's bar painted on top of the island. apply_bar_mode() is
+# the one owner of that decision, so it is the thing to re-run.
+_bar_space_pending = False
+
+
+def _was_dock(client):
+    """Best-effort answer to "did this client ever reserve space".
+
+    Two paths, because a client_killed callback can arrive after the
+    window's X properties are already gone. The live get_wm_type() handles
+    client_managed (the window is freshly mapped and very much alive) and
+    an early client_killed; the _DOCK_WIDS fallback handles a client_killed
+    that arrives too late for its own properties to answer, using the
+    cache _refresh_docks_then_restack maintains — which is safe to read
+    here because that hook is SUBSCRIBED AFTER this one for both events, so
+    it has not yet rebuilt the cache to drop the dying client when this
+    runs. An unrecognisable shape reconciles anyway; false negatives are
+    the failure this whole guard exists to avoid repeating.
+    """
+    if client is None:
+        return True
+    try:
+        if client.window.get_wm_type() == "dock":
+            return True
+    except Exception:
+        pass
+    try:
+        return client.window.wid in _DOCK_WIDS
+    except Exception:
+        return True
+
+
+def _reconcile_bar_space_soon(*args):
+    # Coalesced: opening a workspace full of windows fires this once per
+    # client, and each call can end in a reconfigure_screens().
+    #
+    # GUARDED ON DOCK. Measured with a 200 Hz poll of screens[0].dy across a
+    # native -> island switch: `bar-switch`'s popups_stop() killing a plain
+    # utility client (popups.qml, which reserves nothing) was enough to
+    # trigger this handler, and 0.25s later its apply_bar_mode() re-run
+    # produced a THIRD wrong intermediate dy (104, after the two — 0 and 71
+    # — _clamp_hidden_bar_space's own docstring already documents) before
+    # settling back to the correct 33. This handler exists for the island's
+    # OWN start/stop, which are genuine dock events; a client that never
+    # claimed any space dying is not a reason to re-derive reservations,
+    # and every one of apply_bar_mode()'s intermediate states is a frame
+    # this session's tiled windows are actually resized to.
+    client = args[0] if args else None
+    if not _was_dock(client):
+        return
+    global _bar_space_pending
+    if _bar_space_pending:
+        return
+    _bar_space_pending = True
+    qtile.call_later(0.25, _reconcile_bar_space_now)
+
+
+def _reconcile_bar_space_now():
+    global _bar_space_pending
+    _bar_space_pending = False
+    apply_bar_mode()
+
+
+hook.subscribe.client_managed(_reconcile_bar_space_soon)
+hook.subscribe.client_killed(_reconcile_bar_space_soon)
+
+
+# Anything that can put a window above the island: a new window, a focus
+# change, a group switch. See restack_docks() for why qtile's own layering
+# does not re-run on its own.
+def _restack_docks_soon(*_args):
+    qtile.call_later(0.05, restack_docks)
+
+
+def _refresh_docks_then_restack(*_args):
+    refresh_dock_wids()
+    _restack_docks_soon()
+
+
+# Dock population changes only when a client is managed or dies, so the cache
+# is rebuilt from those and read by everything else.
+hook.subscribe.client_managed(_refresh_docks_then_restack)
+hook.subscribe.client_killed(_refresh_docks_then_restack)
+hook.subscribe.client_focus(_restack_docks_soon)
+hook.subscribe.setgroup(_restack_docks_soon)
+hook.subscribe.focus_change(_restack_docks_soon)
+# And once at startup/reload. Those rebuild windows without ever firing a
+# focus change, so without this the island comes back UNDER whatever was
+# already on screen and stays there until you next click something.
+hook.subscribe.startup_complete(_refresh_docks_then_restack)
+
+
+# The island's layout glyph. layout_change covers cycling it; setgroup covers
+# switching to a group that is on a different layout; startup publishes the
+# value the island needs on its very first frame, since a push-only scheme
+# would leave a freshly started island blank until you next changed something.
+hook.subscribe.layout_change(lambda *_: publish_layout_to_island())
+hook.subscribe.setgroup(publish_layout_to_island)
+hook.subscribe.startup_complete(publish_layout_to_island)
+
+
+# BOTH hooks, because they fire at different times: `startup` runs on a plain
+# reload_config (measured -- startup_complete does not), and startup_complete
+# runs on an actual session start. Seeding twice is harmless; seeding on only
+# one of them means the file is missing after whichever path you took.
+@hook.subscribe.startup
+@hook.subscribe.startup_complete
+def publish_keyboard_on_startup():
+    """Seed the keyboard file from the X server's actual state.
+
+    set_kb() only fires when you switch, so without this the island would
+    show nothing until the first switch of the session -- and would be wrong
+    about it if the session started on a non-US layout.
+    """
+    qtile.call_later(0.2, _seed_keyboard_from_x)
+
+
+def _seed_keyboard_from_x():
+    try:
+        out = subprocess.run(["setxkbmap", "-query"], capture_output=True,
+                             text=True, timeout=4).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    for line in out.splitlines():
+        if line.startswith("layout:"):
+            # `layout: us` -- and if several are configured, the FIRST is the
+            # active one under this config, because set_kb() sets exactly one.
+            publish_keyboard_to_island(line.split(":", 1)[1].strip().split(",")[0])
+            return
 
 
 # ----------------------------------------------------------------
@@ -1207,7 +2355,7 @@ def _veil_active():
         return False
 
 
-def _veil_hold():
+def _veil_hold(invisible=False):
     """Paint the veil now and leave it up; the caller restarts later.
 
     Exists for theme-apply. It writes ~10 app palettes (kitty, alacritty,
@@ -1219,17 +2367,27 @@ def _veil_hold():
     one second faster.
 
     Idempotent: a second call while a veil is already up is a no-op.
+
+    `invisible` — see run_invisible()'s docstring in qtile-restart-veil.py.
+    theme-apply now passes True: since popups.qml/the island fix, EVERY
+    qtile-session theme change already has a circular-reveal overlay
+    covering it, so a second, VISIBLE veil on top of that overlay is a
+    redundant animation, reported directly: "now i have animation while
+    changing theme ok i want disable this but keep for reloading the
+    qtile". The manual Super+Shift+R restart (_smooth_restart called with
+    no argument) is untouched and still shows the full veil — there is no
+    overlay covering THAT restart.
     """
     if _veil_active():
         return True
-    ok = _veil_launch()
+    ok = _veil_launch(invisible=invisible)
     if ok:
         _veil_stage(0.05, "Applying theme")
         _dunst(True)
     return ok
 
 
-def _veil_launch():
+def _veil_launch(invisible=False):
     """Start the veil. Returns True only if it was actually spawned."""
     if not os.path.exists(_VEIL_SCRIPT):
         return False
@@ -1295,18 +2453,21 @@ def _veil_launch():
         tips_file = ""
 
     _veil_stage(0.14, "Preparing")
+    argv = [sys.executable, _VEIL_SCRIPT,
+            "--x", str(scr.x), "--y", str(scr.y),
+            "--width", str(scr.width), "--height", str(scr.height),
+            "--rects-file", rects_file,
+            "--tips-file", tips_file,
+            "--message", _veil_message(),
+            "--stage-file", _veil_stage_path(),
+            "--group", str(getattr(qtile.current_group, "name", "")),
+            "--done-file", done_file,
+            "--ready-file", ready_file,
+            "--max-seconds", str(_VEIL_MAX_SECONDS)]
+    if invisible:
+        argv.append("--invisible")
     subprocess.Popen(
-        [sys.executable, _VEIL_SCRIPT,
-         "--x", str(scr.x), "--y", str(scr.y),
-         "--width", str(scr.width), "--height", str(scr.height),
-         "--rects-file", rects_file,
-         "--tips-file", tips_file,
-         "--message", _veil_message(),
-         "--stage-file", _veil_stage_path(),
-         "--group", str(getattr(qtile.current_group, "name", "")),
-         "--done-file", done_file,
-         "--ready-file", ready_file,
-         "--max-seconds", str(_VEIL_MAX_SECONDS)],
+        argv,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,          # must survive the execv
     )
@@ -1433,13 +2594,19 @@ def _veil_signal_done():
     qtile.call_later(1.5, lambda: _dunst(False))
 
 
-def _smooth_restart(qtile):
+def _smooth_restart(qtile, invisible=False):
+    """`invisible` only matters if nothing is up yet — see _veil_hold's
+    docstring. The ordinary Super+Shift+R path calls this with no argument,
+    same visible veil as always; theme-apply's own restart call is the one
+    that passes True, and normally finds _veil_active() already True from
+    its own earlier _veil_hold(invisible=True) call, so this branch rarely
+    even needs to launch one itself."""
     _veil_stage(0.08, "Saving session")
     try:
         # Reuse a veil that theme-apply already raised via _veil_hold();
         # only spawn one if nothing is up. Spawning unconditionally would
         # put a second veil over the first and restart the fade-in.
-        if _veil_active() or _veil_launch():
+        if _veil_active() or _veil_launch(invisible=invisible):
             # Save state AFTER spawning the veil, not before. qtile then
             # blocks on the veil reporting it has painted, and the veil
             # needs ~0.4s just to start python and import GTK -- measured.
@@ -1696,7 +2863,7 @@ FILE_CHOOSER_H_RATIO = 0.74
 FILE_CHOOSER_W_MIN = _s(820)
 FILE_CHOOSER_H_MIN = _s(480)
 
-# Documentation viewer (rofi_docs opens README/TROUBLESHOOTING/nvim in
+# Documentation viewer (ati-docs opens README/TROUBLESHOOTING/nvim in
 # `kitty --class docs-view`). Larger than the file chooser because it holds
 # prose and code, but still inset so the desktop stays visible behind it --
 # reading a doc should not feel like leaving what you were doing.
@@ -1739,6 +2906,20 @@ def _float_and_center_docs(client):
             h=h,
         )
         client.bring_to_front()
+        # bring_to_front() is a raw stackmode=Above X call -- see
+        # restack_docks()'s own docstring for why it exists and why it is
+        # the one thing that puts a window over the island with NO hook
+        # firing at all. This handler already runs inside client_managed,
+        # which restack_docks is also subscribed to, but registration
+        # order (this handler comes after it in the file) meant the
+        # deferred restack had already been scheduled BEFORE this raise
+        # happened -- catching it 50ms later rather than not at all, but
+        # "not at all" is exactly what the direct mod+middle-click bring-
+        # to-front bind does, since it fires no hook whatsoever. Calling it
+        # again here, synchronously, closes both gaps at the source rather
+        # than trusting a deferred call scheduled before the mis-stacking
+        # existed.
+        restack_docks()
     except Exception:
         pass
 
@@ -1784,6 +2965,7 @@ def _float_and_center_file_chooser(client):
             h=h,
         )
         client.bring_to_front()
+        restack_docks()  # see _float_and_center_docs's note on bring_to_front()
     except Exception:
         pass
 
@@ -1838,6 +3020,7 @@ def _float_and_center_pinentry(client):
             h=h,
         )
         client.bring_to_front()
+        restack_docks()  # see _float_and_center_docs's note on bring_to_front()
         # Focus it explicitly -- you are about to type a password into
         # it. warp=False keeps the pointer where it was, as everywhere
         # else in this config.
@@ -1955,6 +3138,7 @@ def _focus_document_app(client):
         group.toscreen()
         group.focus(client, warp=False)
         client.bring_to_front()
+        restack_docks()  # see _float_and_center_docs's note on bring_to_front()
     except Exception:
         pass
 
@@ -2091,13 +3275,13 @@ def _rescale_then_restart(q):
     """Re-derive the UI scale for the new display set, then restart.
 
     UI_SCALE is read once, at config import, from ~/.cache/qtile/ui_scale --
-    and nothing wrote that file except a manual `ui-scale` run or the rofi
+    and nothing wrote that file except a manual `ati-ui-scale` run or the rofi
     picker. So docking a 1366x768 laptop to a 4K monitor restarted qtile
     (below) and rebuilt every bar at the LAPTOP's scale: a sliver of a bar
     with unreadable text on the display you just plugged in, until you
     remembered the command. Undocking had the mirror-image problem.
 
-    A pinned scale is safe: ui-scale reads ~/.cache/qtile/ui_scale.pinned
+    A pinned scale is safe: ati-ui-scale reads ~/.cache/qtile/ui_scale.pinned
     first and a pin always wins, so "the formula disagrees with my eyes"
     still survives a hotplug.
 
@@ -2111,8 +3295,8 @@ def _rescale_then_restart(q):
     try:
         import shutil
 
-        exe = shutil.which("ui-scale") or os.path.expanduser(
-            "~/.dotfiles/.config/AtiScriptsV1/ui-scale"
+        exe = shutil.which("ati-ui-scale") or os.path.expanduser(
+            "~/.dotfiles/.config/AtiScriptsV1/input/ati-ui-scale"
         )
         if os.path.exists(exe):
             subprocess.run(
@@ -2696,7 +3880,7 @@ def open_docs(qtile):
     # keybindings, 22 themes and a dozen custom tools has a discovery
     # problem, not a terminal-launching problem, so the most prominent
     # click in the bar now answers "what can this thing do".
-    set_icon_temporarily(qtile, "󰋗", "rofi_docs")
+    set_icon_temporarily(qtile, "󰋗", "ati-docs")
 
 
 # ╔────────────────────────────────────────────────────────────────╗
@@ -2759,7 +3943,7 @@ def auto_enable_draw(chord_name):
 
 
 # Entering CheatSheet-Mode always shows the qtile sheet. That is right when
-# the chord is entered from the keyboard, and wrong when rofi_docs asked
+# the chord is entered from the keyboard, and wrong when ati-docs asked
 # specifically for the vim or fish one -- the qtile sheet would flash up
 # first and then be replaced. This flag lets open_cheatsheet() suppress the
 # auto-show for exactly one chord entry.
@@ -2769,7 +3953,7 @@ _SUPPRESS_CHEATSHEET_AUTOSHOW = False
 @hook.subscribe.enter_chord
 def auto_enable_cheatsheet(chord_name):
     global _SUPPRESS_CHEATSHEET_AUTOSHOW
-    if chord_name != "CheatSheet-Mode":
+    if chord_name != "CheatSheet-Mode" or island_owns_chord(chord_name):
         return
     if _SUPPRESS_CHEATSHEET_AUTOSHOW:
         _SUPPRESS_CHEATSHEET_AUTOSHOW = False
@@ -2795,7 +3979,7 @@ def _find_chord(name, mappings=None):
 
 
 def open_cheatsheet(which="qtile"):
-    """Open a cheatsheet from outside qtile (rofi_docs calls this over IPC).
+    """Open a cheatsheet from outside qtile (ati-docs calls this over IPC).
 
     Replaying the key chord with xdotool -- the obvious approach -- cannot
     work here, and failed in three distinct ways:
@@ -2914,7 +4098,7 @@ def exit_cheatsheet_mode(qtile):
 
 @hook.subscribe.enter_chord
 def auto_enable_wallpaper_picker(chord_name):
-    if chord_name == "WallpaperPicker":
+    if chord_name == "WallpaperPicker" and not island_owns_chord(chord_name):
         # Icon first, THEN build the popup. show_wallpaper_picker() loads
         # every wallpaper in the directory and lays out 3 columns of
         # PopupText controls before it returns -- measured well over a
@@ -2975,7 +4159,7 @@ def toggle_wallpaper_picker(qtile):
 
 
 def open_wallpaper_picker():
-    """Open the wallpaper picker from outside qtile (rofi_docs calls this
+    """Open the wallpaper picker from outside qtile (ati-docs calls this
     over IPC), the same way open_cheatsheet() opens a sheet.
 
     NOT toggle_wallpaper_picker(): that enters the chord with
@@ -3121,6 +4305,102 @@ def chord_chip_leave():
     w.bar.draw()
 
 
+# -------------------------------------------------------------------
+# 12.2- the same chip again, over fullscreen windows
+#
+# A focused fullscreen window covers the bar, and with it both mode
+# chips, so from inside a fullscreen video there was nothing on screen
+# to say which mode was open. scripts/mode_overlay.py puts the label
+# back as a floating chip at the top centre for as long as the bar is
+# hidden; the two providers below are what tell it WHAT to draw, so the
+# overlay stays a mirror of the bar rather than a second definition of
+# it -- same label table, same per-mode colour map.
+# -------------------------------------------------------------------
+
+
+def _solid(colour):
+    """One hex string out of a palette entry.
+
+    Palette slots here are two-element [start, end] gradient rows for the
+    bar's decorations; a popup control takes a plain colour.
+    """
+    if isinstance(colour, (list, tuple)):
+        return colour[0] if colour else "#000000"
+    return colour
+
+
+def _chord_overlay_chip():
+    if not ACTIVE_CHORD:
+        return None
+    # ---- ISLAND MODE ALREADY HAS ITS OWN CHORD HUD -- DON'T DOUBLE IT ----
+    #
+    # Reported: "when the island is active it shows both the popup and the
+    # label". Root cause: this overlay exists to cover for qtile's OWN bar
+    # when a FULLSCREEN window hides it (mode_overlay's whole docstring is
+    # about that one case) -- but remember_chord() sets ACTIVE_CHORD on
+    # EVERY chord entry unconditionally, with no bar_switch_mode() check,
+    # and mode_overlay._bar_is_covered() only tests `current_window.
+    # fullscreen`, not WHY the bar might be covered. In island mode qtile's
+    # bar is hidden ALL the time by apply_bar_mode() -- not just under
+    # fullscreen -- and island_shows_chord_legend() (this file, just above
+    # 12.2's header) already pushes the exact same information to the
+    # island's own ModeKeysLayer popup on every enter_chord, which already
+    # stays above a fullscreen window on its own (the X11 layering patch /
+    # WlrLayer promotion, not this overlay). So the two were firing
+    # together for as long as a chord stayed open under a fullscreen
+    # window: this qtile-bar chip (labelled with the same inline key list
+    # CHORD_CHIP_LABELS always carried, which is why it looked like a
+    # second, smaller copy of the island's own key grid) plus the island's
+    # real popup, neither aware the other existed.
+    #
+    # `island_owns_chord()` is deliberately NOT what gates this -- that
+    # table only lists the five chords with an island PANEL twin
+    # (Bluetooth-Mode, Wifi-Mode, ...); ordinary chords like Rofi-Mode were
+    # never in it and still get the island's ModeKeysLayer via
+    # island_shows_chord_legend(), so the qtile-side echo has to be
+    # silenced for every chord while island mode is on, not just those five.
+    if bar_switch_mode() == "island":
+        return None
+    return (
+        chord_chip_label(ACTIVE_CHORD),
+        _solid(CHORD_CHIP_COLORS.get(ACTIVE_CHORD, DEFAULT_CHIP_COLOR)),
+        _solid(colors[0]),
+    )
+
+
+def _hintium_overlay_chip():
+    # hintium_mode_text() is the bar widget's own poll function, so the
+    # overlay shows exactly what the hintium chip would have shown.
+    text = hintium_mode_text().strip()
+    if not text:
+        return None
+    return (text, _solid(colors[4]), _solid(colors[0]))
+
+
+mode_overlay.set_providers([_chord_overlay_chip, _hintium_overlay_chip])
+
+
+# Subscribed AFTER the handlers that maintain ACTIVE_CHORD (chord_enter above,
+# and the leave_chord handler that clears it) -- qtile runs a hook's callbacks
+# in subscription order, so registering these earlier would refresh the
+# overlay against the previous chord. The overlay polls as well, but only
+# every 250ms; these two are what make the chip appear on the same frame as
+# the mode.
+@hook.subscribe.enter_chord
+def _mode_overlay_enter_chord(_chord_name):
+    mode_overlay.refresh()
+
+
+@hook.subscribe.leave_chord
+def _mode_overlay_leave_chord():
+    mode_overlay.refresh()
+
+
+@hook.subscribe.startup_complete
+def _mode_overlay_startup():
+    mode_overlay.start()
+
+
 # ----------------------------------------------------------------
 # 12.5- On chord enter: close any open SmartWidgetBox and remember
 #       which ones were open. On chord leave: reopen exactly those.
@@ -3193,7 +4473,7 @@ def _clamp_phone_mirror(*_args):
 
     scrcpy sizes its window to the device's real framebuffer, so turning
     the phone sideways -- opening a video fullscreen, say -- makes it
-    swap width and height on its own. phone_screen parks it flush against
+    swap width and height on its own. ati-phone-screen parks it flush against
     the right edge in portrait (~307x684 here), and the rotated window is
     then ~684 wide from the same left edge: most of it hangs off the
     screen, controls included, with no way to reach them.
@@ -3248,7 +4528,7 @@ def _clamp_phone_mirror(*_args):
 #
 # That leaves this hook covering exactly one case: the phone is already
 # sideways when the mirror opens. Rotation DURING a session is handled by
-# the bounds watcher in phone_screen, which is the only thing that can
+# the bounds watcher in ati-phone-screen, which is the only thing that can
 # see it.
 hook.subscribe.client_managed(_clamp_phone_mirror)
 
@@ -3291,8 +4571,81 @@ def auto_enable_passthrough(chord_name):
 # 14- Function to lanuch the Bluetooth popup when it's mode activated
 # --------------------------------------------------------------------
 @hook.subscribe.enter_chord
+def island_shows_chord_legend(chord_name):
+    """Show the chord's legend in the island, because that IS the bar now.
+
+    Entering a chord has always been visible in qtile -- CHORD_CHIP_LABELS is
+    drawn by the `chord_chip` widget in qtile's own bar. In island mode that
+    bar is hidden, so entering a chord became silent: the keyboard starts
+    swallowing keys and nothing anywhere says which mode you are in. Reported
+    as "the rofi mode popup not opening".
+
+    The island's `showText` IPC is exactly the surface for it -- persistent
+    until clearText, replace-in-place -- and hypr/scripts/submap-indicator.sh
+    already uses it for Hyprland's submaps. This is the qtile half of the same
+    idea, and it reuses the labels the bar chip was already drawing rather
+    than inventing a second list to keep in step.
+
+    The rows come from `cheatsheet.py --submap-json <name>`, which reads
+    `hyprctl binds` under Hyprland and asks qtile about its own chords here --
+    see submap_keys_from_qtile() in that file. Same panel, same shape, both
+    sessions.
+    """
+    if bar_switch_mode() != "island":
+        return
+    # A chord that is handing over to an island panel is one we are about to
+    # LEAVE -- labelling it would flash a legend for a mode that lasts a frame.
+    if chord_name in _ISLAND_CHORD_TWINS:
+        return
+    # showModeKeys, not showText: this is the island's real mode HUD
+    # (qml/island/ModeKeysLayer.qml), the same panel Hyprland's submaps get.
+    # It fetches its rows from `cheatsheet.py --submap-json <name>`, which now
+    # answers for qtile's chords too -- so the name passed here is qtile's own
+    # chord name and there is no translation table to drift.
+    qtile.spawn(["ati-bar-action", "tide", "showModeKeys", chord_name])
+
+
+@hook.subscribe.leave_chord
+def island_clears_chord_legend():
+    if bar_switch_mode() != "island":
+        return
+    qtile.spawn(["ati-bar-action", "tide", "clearModeKeys"])
+
+
+@hook.subscribe.enter_chord
+def island_takes_over_chord(chord_name):
+    """Hand a chord straight to the island when the island is the bar.
+
+    The five hooks below each open one of qtile's OWN popups on chord entry,
+    and each is now guarded with island_owns_chord() so it stays quiet here.
+    This is the other half: leave the chord we just entered and open the
+    island's panel instead, so `win+p b` gives you the island's Bluetooth
+    panel rather than a mode whose j/k drive a popup that never appeared.
+
+    DEFERRED by one turn, and that is required rather than tidy: qtile fires
+    enter_chord from INSIDE grab_chord(), which is still pushing onto
+    chord_stack and re-grabbing keys. Calling ungrab_chord() from within that
+    would unwind a transition that has not finished.
+
+    The chord_stack guard matters too -- Qtile.ungrab_chord() with an empty
+    stack ungrabs every key and returns WITHOUT re-grabbing the root
+    bindings, which is a keyboard with no shortcuts left on it.
+    """
+    action = _ISLAND_CHORD_TWINS.get(chord_name)
+    if action is None or bar_switch_mode() != "island":
+        return
+
+    def _hand_over():
+        if getattr(qtile, "chord_stack", None):
+            qtile.ungrab_chord()
+        qtile.spawn("ati-bar-action tide %s" % action)
+
+    qtile.call_later(0, _hand_over)
+
+
+@hook.subscribe.enter_chord
 def auto_enable_bluetooth_popup(chord_name):
-    if chord_name == "Bluetooth-Mode":
+    if chord_name == "Bluetooth-Mode" and not island_owns_chord(chord_name):
         BluetoothPopup.show(qtile)
 
 
@@ -3301,13 +4654,13 @@ def auto_enable_bluetooth_popup(chord_name):
 # ------------------------------------------------------------------------------
 @hook.subscribe.enter_chord
 def auto_enable_audio_popup(chord_name):
-    if chord_name == "Audio-Mode":
+    if chord_name == "Audio-Mode" and not island_owns_chord(chord_name):
         AudioPopup.show(qtile)
 
 
 @hook.subscribe.enter_chord
 def auto_enable_display_popup(chord_name):
-    if chord_name == "Display-Mode":
+    if chord_name == "Display-Mode" and not island_owns_chord(chord_name):
         DisplayPopup.show(qtile)
 
 # -----------------------------------------------------------
@@ -3321,6 +4674,8 @@ def auto_enable_wifi_popup(chord_name):
         # Cheap to build (no image loading, no per-file work) and it draws
         # its own "Scanning…" state, so unlike the wallpaper picker there is
         # nothing to order around a widget redraw here.
+        if island_owns_chord(chord_name):
+            return
         WifiPopup.show(qtile)
 
 
@@ -3390,6 +4745,8 @@ def set_kb(layout):
         qtile.spawn(
             f"sh -c 'setxkbmap -layout {layout} -option && xmodmap ~/.Xmodmap'"
         )
+
+        publish_keyboard_to_island(layout)
 
         w = qtile.widgets_map.get("w_lang")
         if w:
@@ -3473,10 +4830,39 @@ def parse_task_name(text):
     # a spinner frame plus the task -- "\u2802 Fix ...", "\u2733 Upgrade ..." --
     # and the frame changes several times a second. In a bar that is a
     # character of pure noise in the highest-value column, and it repaints
-    # the widget every time it ticks. Braille block U+2800-U+28FF is the
-    # spinner; the rest are the done/busy marks that replace it.
+    # the widget every time it ticks.
+    #
+    # RANGES, not a list of the glyphs somebody happened to see. The first
+    # version of this covered braille plus five singles, and then this
+    # terminal changed its spinner to the half-circles and the noise came
+    # straight back -- "\u25d0 Debug height glitch ...", live in the bar, with
+    # nothing in here to suggest why one spinner was stripped and the next
+    # was not. A spinner is a FAMILY of frames from one contiguous run of
+    # codepoints, so the family is what gets named.
+    #
+    # Sampled off `hyprctl clients -j` at 12 Hz for 8 s to find out which
+    # frames this one actually uses: \u25d0 and \u25d1 only, a two-frame
+    # cycle. The range is 25D0-25D3 all the same -- those four are one
+    # "circle with half black" family and the pair that showed up is half of
+    # it, so covering only what was observed would leave the same hole one
+    # terminal release away.
+    SPINNER_RANGES = (
+        (0x2800, 0x28FF),   # Braille Patterns -- the classic dot spinner
+        (0x25D0, 0x25D3),   # half-filled circles -- this terminal, now
+    )
+    # The marks that REPLACE the spinner when it stops. Singles, because
+    # these are picked one at a time for what they mean rather than being
+    # frames of anything: busy, done, failed, running, paused.
+    SPINNER_MARKS = "\u2733\u2713\u2717\u25b6\u23f8"
+
+    def _is_status_glyph(ch):
+        if ch in SPINNER_MARKS:
+            return True
+        code = ord(ch)
+        return any(lo <= code <= hi for lo, hi in SPINNER_RANGES)
+
     text = text.lstrip()
-    while text and (0x2800 <= ord(text[0]) <= 0x28FF or text[0] in "\u2733\u2713\u2717\u25b6\u23f8"):
+    while text and _is_status_glyph(text[0]):
         text = text[1:].lstrip()
 
     return text
@@ -3565,13 +4951,29 @@ def normal_user_bar():
             padding_y=2,
             padding_x=8,
             borderwidth=4,
+            # colors[8] — a group that merely HAS windows, kept distinct
+            # from the group you are actually ON. `active` was set to
+            # ACCENT alongside this_current_screen_border below, on the
+            # theory that "the workspace number" sharing the window
+            # border's accent meant every populated group. It didn't:
+            # groupbox.draw() unconditionally overrides the CURRENT
+            # group's text colour to this_current_screen_border (see
+            # libqtile/widget/groupbox.py), so `active` is only ever the
+            # colour of a populated group you are NOT on. With both set
+            # to ACCENT, that group and the one you're on render
+            # identically — reported as "can't tell which workspace I'm
+            # active on". this_current_screen_border keeps ACCENT, which
+            # is the actual "workspace number matches window border and
+            # layout glyph" ask; `active` goes back to colors[8].
             active=colors[8],
             inactive=colors[1],
             highlight_color=colors[2],
             highlight_method="text",
-            this_current_screen_border=colors[7],
+            # The currently-focused group's label — this IS the "workspace
+            # number follows the window border/layout glyph accent" ask.
+            this_current_screen_border=ACCENT,
             this_screen_border=colors[4],
-            other_current_screen_border=colors[7],
+            other_current_screen_border=ACCENT,
             other_screen_border=colors[4],
             # default urgent_alert_method is "border" -- draws a thick
             # (borderwidth=4) solid-colored box around the group's icon
@@ -3610,29 +5012,7 @@ def normal_user_bar():
             padding=11,
             foreground=colors[7],
             background=None,
-            # The five popup-backed modes show only their name here: each
-            # of those popups draws its own hint bar listing the same keys,
-            # and the chip repeating them just made the bar 200px wider for
-            # nothing. The modes below that have no popup keep their letters
-            # -- for those, this chip is the only place the keys are shown.
-            name_transform=lambda name: {
-                "Resize-Mode": "󰩨   RESIZE : H, J, N",
-                "Rofi-Mode": "󰍉   ROFI : i , o , p , w , z , b , e , r , t , y , f , s , n , h ",
-                "Media-Mode": "󰕾   MEDIA : J , K , M , H , L , P ",
-                "Scratch-Mode": "󰈆   SCRATCH",
-                "Draw-Mode": "󰏫   DRAW : w , c , z , r , v ",
-                "Hint-Mode": "󰍽   HINT : h hint , s scroll , f search , v caret ",
-                "Lang-Switch": "   LANG : a , e , t , d ",
-                "CheatSheet-Mode": "󰆍   CHEATSHEET : k , v , f , j/k scroll , TAB , ESC ",
-                "WallpaperPicker": "󰸉   WALLPAPERS",
-                "PASSTHROUGH": "   PASSTHROUGH : ESC",
-                "PASSTHROUGH-CONFIRM": "   EXIT PASSTHROUGH ? y , n , ESC",
-                "Bluetooth-Mode": "󰂯   BLUETOOTH",
-                "Audio-Mode": "󰕾   AUDIO",
-                "Display-Mode": "󰍹   DISPLAY",
-                "Wifi-Mode": "󰤨   WIFI",
-                "Wifi-QR": "   WIFI QR : ESC to close ",
-            }.get(name, name.upper()),
+            name_transform=chord_chip_label,
         ),
         # Hintium mode chip — see the matching one in right_side_widgets()
         # and hintium_mode_text() near the top of the file for why this
@@ -3681,7 +5061,7 @@ def normal_user_bar():
                 show_short_text=False,
                 mouse_callbacks={
                     "Button1": lambda: qtile.spawn(
-                        'battery_notify'
+                        'ati-battery-notify'
                     )
                 },
             ),
@@ -3752,13 +5132,19 @@ def groupbox_widget():
         padding_y=2,
         padding_x=8,
         borderwidth=4,
+        # colors[8], back from ACCENT — see the matching comment on the
+        # other GroupBox above: with `active` == this_current_screen_border
+        # (both ACCENT), a populated-but-not-current group and the group
+        # you're actually on render in the same colour, so the bar can't
+        # show which workspace is active. This is the instance actually
+        # live on the default BAR_MODE, so it's the one that mattered.
         active=colors[8],
         inactive=colors[1],
         highlight_color=colors[2],
         highlight_method="text",
-        this_current_screen_border=colors[7],
+        this_current_screen_border=ACCENT,
         this_screen_border=colors[4],
-        other_current_screen_border=colors[7],
+        other_current_screen_border=ACCENT,
         other_screen_border=colors[4],
         # See matching comment on the normal_user_bar() GroupBox above --
         # default urgent_alert_method="border" draws an ugly filled-
@@ -3865,7 +5251,12 @@ def left_side_widgets():
             # depending on class-name derivation.
             name="w_layout",
             padding=18,
-            foreground=colors[3],
+            # ACCENT, not colors[3] (the URGENT-red slot — never a
+            # deliberate accent choice, just whatever was on hand). See
+            # ACCENT's own comment: this is the layout GLYPH half of "the
+            # border should follow the color of icon of layout and number
+            # of workspace".
+            foreground=ACCENT,
             mouse_callbacks={
                 "Button3": lazy.next_layout(),
             },
@@ -3973,26 +5364,7 @@ def right_side_widgets():
             # accent.
             foreground=colors[0],
             background=None,
-            name_transform=lambda name: {
-                "Resize-Mode": "󰩨   RESIZE : H, J, N",
-                "Rofi-Mode": "󰍉   ROFI : i , o , p , w , z , b , e , r , t , y , f , s , n , h ",
-                "Media-Mode": "󰕾   MEDIA : J , K , M , H , L , P ",
-                "Scratch-Mode": "󰈆   SCRATCH",
-                "Draw-Mode": "󰏫   DRAW : w , c , z , r , v ",
-                "Hint-Mode": "󰍽   HINT : h hint , s scroll , f search , v caret ",
-                "Lang-Switch": "   LANG : a , e , t , d ",
-                "CheatSheet-Mode": "󰆍   CHEATSHEET : k , v , f , j/k scroll , TAB , ESC ",
-                "WallpaperPicker": "󰸉   WALLPAPERS",
-                "PASSTHROUGH": "   PASSTHROUGH : ESC",
-                "PASSTHROUGH-CONFIRM": "   EXIT PASSTHROUGH ? y , n , ESC",
-                "Bluetooth-Mode": "󰂯   BLUETOOTH",
-                "Audio-Mode": "󰕾   AUDIO",
-                "Display-Mode": "󰍹   DISPLAY",
-                "Wifi-Mode": "󰤨   WIFI",
-                "Wifi-QR": "   WIFI QR : ESC to close ",
-                # NOTE: updates popup  will be used later
-                # "Updates-Mode": "󰏖   UPDATES : j , k , h , l , space , Enter , y , n , ESC",
-            }.get(name, name.upper()),
+            name_transform=chord_chip_label,
         ),
         # Hintium mode chip — same idea as the Chord widget above, but for
         # hintium's direct alt+space/j//c bindings, which are not qtile
@@ -4160,7 +5532,7 @@ def right_side_widgets():
                     fontsize=_s(10),
                     padding=11,
                     foreground=colors[1],
-                    mouse_callbacks={"Button1": lambda: qtile.spawn("disk_notify")},
+                    mouse_callbacks={"Button1": lambda: qtile.spawn("ati-disk-notify")},
                 ),
                 # Volume
                 chip(
@@ -4191,7 +5563,7 @@ def right_side_widgets():
                 show_short_text=False,
                 mouse_callbacks={
                     "Button1": lambda: qtile.spawn(
-                        'battery_notify'
+                        'ati-battery-notify'
                     )
                 },
             ),
@@ -5876,14 +7248,16 @@ keys = [
     Key(
         [mod2],
         "grave",
-        lazy.widget["system_widgetbox"].toggle(),
-        desc="Toggle system widget box",
+        island_or("toggleNotificationCenter",
+                  lambda q: q.widgets_map["system_widgetbox"].toggle()),
+        desc="System box: qtile widgets / the island's notification centre",
     ),
     Key(
         [mod],
         "grave",
-        lazy.widget["2nd_system_widgetbox"].toggle(),
-        desc="Toggle 2nd system widget box",
+        island_or("toggleSysmon",
+                  lambda q: q.widgets_map["2nd_system_widgetbox"].toggle()),
+        desc="2nd box: qtile widgets / the island's system monitor",
     ),
     # --- voice dictation ---
     # Bare F8/F9, moved off Super+Shift+V/B. Dictation is a hold-a-thought
@@ -5910,23 +7284,23 @@ keys = [
     Key(
         [],
         "F8",
-        lazy.spawn("voice_dictate_live"),
+        lazy.spawn("ati-voice-dictate-live"),
         desc="Start/stop live voice dictation (types each phrase as you pause)",
     ),
     Key(
         [],
         "F9",
-        lazy.spawn("voice_dictate"),
+        lazy.spawn("ati-voice-dictate"),
         desc="Start/stop batch voice dictation (whisper.cpp -> xdotool type)",
     ),
-    # --- refresh PC (reset_PC script) ---
+    # --- refresh PC (ati-reset-pc script) ---
     Key(
         [mod, "shift"],
         "F5",
         lazy.spawn(
-            'sh -c \'notify-send "Qtile" "Refreshing PC…" && ~/.config/AtiScriptsV1/reset_PC\''
+            'sh -c \'notify-send "Qtile" "Refreshing PC…" && ~/.config/AtiScriptsV1/system/ati-reset-pc\''
         ),
-        desc="Refresh PC (reset_PC)",
+        desc="Refresh PC (ati-reset-pc)",
     ),
     # --- remap the alt key ---
     Key(
@@ -5962,12 +7336,12 @@ keys = [
         # keeps that pair adjacent. The F6/F7 contention noted above
         # applies to the BARE keys; under Super+Shift the row is free.
         #
-        # phone_screen does the discovery adb cannot: Arch's android-tools
+        # ati-phone-screen does the discovery adb cannot: Arch's android-tools
         # is built without mDNS, so it never finds a wirelessly-debugging
         # phone by itself and the address+port have to be copied off the
         # phone by hand every session. The script reads the same mDNS
         # announcement through avahi-browse and hands adb a host:port.
-        lazy.spawn("phone_screen"),
+        lazy.spawn("ati-phone-screen"),
         desc="Mirror the Android phone (scrcpy, USB or Wi-Fi)",
     ),
     # ---screenshot: select an area, straight to the clipboard---
@@ -5984,22 +7358,122 @@ keys = [
         toggle_top_bottom_exclusive,
         desc="Toggle Top ↔ Bottom bar",
     ),
+    # ---swap this session's whole bar: qtile's own ↔ the Tide Island---
+    #
+    # lazy.spawn, not a lazy.function that flips the bars here, and the
+    # asymmetry is the point: the island is a separate PROCESS that has to be
+    # started, waited for and checked before qtile's bar is allowed to go
+    # away. AtiScriptsV1/bar/bar-switch owns that ordering for both sessions and
+    # calls back into bar_switch_apply() over `qtile cmd-obj -f eval` once the
+    # island is actually up. Doing it from in here would mean qtile hiding its
+    # own bar and only then finding out the island had failed to start.
+    #
+    # Same key in binds.conf for the Hyprland session. "P" for panel, and
+    # NOT "b" for bar, which was the first choice: b is free here but is
+    # already the island's wallpaper picker on modmask 65 in Hyprland, and
+    # that only showed up in `hyprctl binds -j` after a reload — grepping
+    # binds.conf could not see it, because those lines are written with
+    # $mod rather than SUPER. Parity across the two sessions is worth more
+    # than the better mnemonic.
+    Key(
+        [mod, "shift"],
+        "p",
+        lazy.spawn("bar-switch toggle"),
+        desc="Bar: qtile's own ↔ the Tide Island",
+    ),
+    # ---pick a bar from a list, rather than blind-toggling between two---
+    #
+    # THE PARITY GAP THIS CLOSES. binds.conf has had
+    #
+    #     bind = $mod SHIFT, Y, exec, ati-bar-action tide showPicker bars
+    #
+    # since the bar-switch work, and qtile had no counterpart -- confirmed
+    # against the RUNNING qtile, not just by grepping this file: the live key
+    # table held exactly one mod+shift binding on p/y, and it was "p". So
+    # mod+shift+Y in this session did nothing at all, silently, which is
+    # indistinguishable from the picker being broken. Reported as "I can not
+    # change between island and real bar".
+    #
+    # The toggle above is not a substitute. There are THREE bars (island,
+    # topbar-top, topbar-bottom) and a two-way toggle cannot reach the third;
+    # the picker lists all of them and marks which is current.
+    #
+    # Same command as Hyprland's, deliberately. ati-bar-action routes `showPicker
+    # bars` to island-picker.py's `bars` page while the island is up and to
+    # bar-chooser while the topbar is, so one binding is correct under either
+    # bar -- verified working under qtile with the island running.
+    Key(
+        [mod, "shift"],
+        "y",
+        lazy.spawn("ati-bar-action tide showPicker bars"),
+        desc="Bar: pick one (island / topbar top / topbar bottom)",
+    ),
+    # ---- THE ISLAND SURFACES QTILE HAD NO KEY FOR AT ALL ----
+    #
+    # Audited against the Hyprland session rather than guessed: every
+    # `ati-bar-action` bind in hypr/binds.conf and hypr/submaps.conf was compared
+    # with this file, and 29 of 47 island actions had no qtile binding. These
+    # are the ones with no qtile counterpart to shadow -- the island's own
+    # surfaces -- so they are plain ati-bar-action keys.
+    #
+    # SAME KEYS AS HYPRLAND, deliberately. Parity across the two sessions is
+    # the whole point of bar-switch, and a key that means one thing in one
+    # session and another in the other is worse than no key. Every one was
+    # checked free in this config first.
+    #
+    # In native mode ati-bar-action answers each of these with its rofi twin where
+    # one exists, and otherwise says "island-only" out loud rather than doing
+    # nothing -- see its fallback.
+    Key([mod, "shift"], "a", lazy.spawn("ati-bar-action tide toggleControlCenter"),
+        desc="Island: control centre"),
+    Key([mod, "shift"], "n", lazy.spawn("ati-bar-action tide toggleNotificationCenter"),
+        desc="Island: notification centre"),
+    Key([mod2, "shift"], "n", lazy.spawn("ati-bar-action tide toggleFocus"),
+        desc="Island: focus mode"),
+    Key([mod2], "6", lazy.spawn("ati-bar-action tide toggleCalendar"),
+        desc="Island: calendar"),
+    Key([mod2], "7", lazy.spawn("ati-bar-action tide toggleSettings"),
+        desc="Island: settings"),
+    # NOT `ati-bar-action overview toggle`. The island's workspace overview is
+    # built on `Hyprland.monitorFor(screen)` and `ToplevelManager` -- both
+    # empty on X11 -- so under qtile it opens a panel with nothing in it.
+    # Verified by opening it: a blank dark sheet, no workspaces, no thumbnails.
+    # Porting it needs the EWMH feed plus per-workspace thumbnails, which is
+    # a real piece of work and not done yet.
+    #
+    # The workspaces PICKER answers the same question ("which workspace, and
+    # what is on it") and works today, so the key points there rather than at
+    # a panel that opens empty. A dead key is the one outcome this whole
+    # ati-bar-action arrangement exists to avoid.
+    Key([mod, "shift"], "grave", lazy.spawn("ati-bar-action tide showPicker workspaces"),
+        desc="Island: workspaces picker (overview is Wayland-only)"),
+    Key([mod, "shift"], "i", lazy.spawn("ati-bar-action tide showOnboarding 0"),
+        desc="Island: onboarding"),
+    # ati-menu: the declarative command tree (Style/System/Docs/Install/
+    # Remove/Update) -- the equivalent of Omarchy's own Super+Space menu.
+    # Was showCheatsheet docs -- redundant with two other existing paths to
+    # the same ati-docs (the logo chip click, and the Super+P,D chord entry)
+    # -- reassigned here rather than adding a third binding.
+    Key([mod, "shift"], "slash", lazy.spawn("ati-bar-action tide toggleMenu"),
+        desc="ati-menu: command tree"),
+    Key([mod, "shift"], "b", lazy.spawn("ati-bar-action tide toggleWallpaperPicker"),
+        desc="Island: wallpaper picker"),
     # ---today & week: plans-todos popup---
     Key(
         [mod2],
         "p",
-        lazy.spawn("clock_popup"),
+        lazy.spawn("ati-bar-action tide toggleCalendar"),
         desc="clock popup (today & week: plans-todos)",
     ),
     # ---close notifications---
     Key(
         [mod2],
         "n",
-        lazy.spawn("dunstctl close"),
-        desc="Dismiss the top notification",
+        lazy.spawn("ati-bar-action tide dismissNotification"),
+        desc="Dismiss the top notification (island or dunst)",
     ),
     # ---copyq clipboard popup---
-    Key([mod2], "v", lazy.spawn(os.path.expanduser("~/.config/AtiScriptsV1/copyq_rofi")), desc="CopyQ clipboard rofi picker (ctrl+j/k nav, thumbnails)"),
+    Key([mod2], "v", lazy.spawn("ati-bar-action tide showPicker clipboard"), desc="CopyQ clipboard rofi picker (ctrl+j/k nav, thumbnails)"),
     # ---gptscript-inline---
     # FIX:  was working but now not......
     # Key(
@@ -6042,7 +7516,7 @@ keys = [
     Key(
         [mod, "shift"],
         "Return",
-        lazy.spawn("rofi -show drun -show-icons"),
+        lazy.spawn("ati-bar-action tide toggleApplicationLauncher"),
         desc="Run Launcher",
     ),
     # ---toggle between layouts---
@@ -6059,7 +7533,7 @@ keys = [
         desc="Restart qtile (preserves window state)",
     ),
     # --- logout menu ---
-    Key([mod, "shift"], "q", lazy.spawn("dm-logout -r"), desc="Logout menu"),
+    Key([mod, "shift"], "q", lazy.spawn("ati-bar-action tide togglePowerMenu"), desc="Logout menu"),
     # --- theme toggle (doomone <-> pywal) ---
     # Theme picker moved to win+p → c (KeyChord below).
     # Switch between windows
@@ -6156,6 +7630,17 @@ keys = [
         [mod],
         "p",
         [
+            # PARITY WITH HYPRLAND: submaps.conf's `rofi` submap binds
+            # `$mod, P, submap, reset` as its very first line inside the
+            # submap, so a second $mod+P closes it exactly like the first
+            # one opened it. Nothing in this chord's key list used `[mod]`
+            # as a modifier -- every entry below is bare or shift-only --
+            # so a second $mod+P here fell through unmatched (X11 does not
+            # forward it to the focused window either; ungrab_chord's
+            # keyboard grab just swallows it) instead of closing the mode,
+            # reported as "win+p opens it, second press does not toggle it
+            # off like in Hyprland".
+            Key([mod], "p", lazy.ungrab_chord(), desc="Close Rofi-Mode"),
             # NOTE : these commanted scripts are available u can use them , but i am not anymore
             # Key([], "a", lazy.spawn("dm-sounds -r"), desc='Choose ambient sound'),
             # Key([], "o", lazy.spawn("emacsclient --eval '(emacs-everywhere)'"), desc='Open emacs edit field'),
@@ -6163,11 +7648,11 @@ keys = [
             # Key([], "e", lazy.spawn("dm-confedit"), desc='Choose a config file to edit'),
             # Key([], "o", lazy.spawn("dm-bookman -r"), desc='Browser bookmarks'),
             # --- passwords ---
-            # Was a commented-out `passmenu` line for years. rofi_pass
+            # Was a commented-out `passmenu` line for years. ati-pass
             # replaces it: a rofi picker over Vaultwarden (local, on
             # 127.0.0.1:8222) via rbw, so the same vault the Bitwarden
             # phone app syncs from is the one this reads.
-            Key([], "p", lazy.spawn("rofi_pass"), desc="Passwords (Vaultwarden)"),
+            Key([], "p", lazy.spawn("ati-bar-action tide showPicker pass"), desc="Passwords (Vaultwarden)"),
             # Key([], "u", lazy.spawn("dm-music -r"), desc='Toggle music mpc/mpd')
             # Key([], "r", lazy.spawn("dm-record -r"), desc='record'),
             # Key([], "s", lazy.spawn("dm-websearch -r"), desc='Search various engines'),
@@ -6177,17 +7662,12 @@ keys = [
             Key(
                 [],
                 "e",
-                lazy.spawn(
-                    "python3 "
-                    + os.path.expanduser(
-                        "~/.config/rofi_translator/wordreference.py"
-                    )
-                ),
+                lazy.spawn("ati-bar-action tide showPicker translate"),
                 desc="Translate text",
             ),
             # --- add anki note ---
             # FIX: this is %50 working
-            Key([], "a", lazy.spawn("rofi_anki"), desc="add anki note"),
+            Key([], "a", lazy.spawn("ati-bar-action tide showPicker anki"), desc="add anki note"),
             # --- Close all notifications ---
             Key(
                 [],
@@ -6196,13 +7676,13 @@ keys = [
                 desc="Close all notifications",
             ),
             # --- List all dmscripts ---
-            Key([], "h", lazy.spawn("dm-hub -r"), desc="List all dmscripts"),
+            Key([], "h", lazy.spawn("ati-bar-action tide showPicker hub"), desc="List all dmscripts"),
             # --- Choose a config file to edit ---
             Key(
-                [], "f", lazy.spawn("dm-confedit"), desc="Choose a config file to edit"
+                [], "f", lazy.spawn("ati-bar-action tide showPicker confedit"), desc="Choose a config file to edit"
             ),
             # --- choose shared link-preview ---
-            Key([], "z", lazy.spawn("rofi_shared"), desc="shared link-preview"),
+            Key([], "z", lazy.spawn("ati-bar-action tide showPicker shared"), desc="shared link-preview"),
             # --- a Special mode for "Wallpaper Picker" ---
             # --- Wallpaper MODE ---
             # w for wallpaper. (Was b, which now opens Bluetooth.)
@@ -6354,59 +7834,81 @@ keys = [
                 desc="WiFi network picker",
             ),
             # --- show documents ---
-            Key([], "d", lazy.spawn("dm-documents -r"), desc="Show documents"),
+            Key([], "d", lazy.spawn("ati-bar-action tide showPicker documents"), desc="Show documents"),
             # Theme picker (rofi).
+            # PARITY WITH HYPRLAND, WHICH SPLITS THESE TWO DELIBERATELY.
+            # submaps.conf binds `c` to the island's theme picker and SHIFT+C
+            # to `ati-theme-toggle`, and the split is not cosmetic: ati-theme-toggle
+            # is rofi and must keep working with the shell DOWN, which is
+            # exactly when it gets reached for. qtile had only the rofi half,
+            # on the key Hyprland uses for the island one.
+            Key(
+                ["shift"],
+                "c",
+                lazy.spawn("ati-theme-toggle"),
+                desc="Theme picker (rofi, works with the shell down)",
+            ),
+            # The island's list pickers that qtile had no key for. Same keys
+            # as hypr/submaps.conf: j workspaces, SHIFT+K windows.
+            Key([], "j", lazy.spawn("ati-bar-action tide showPicker workspaces"),
+                desc="Workspaces picker"),
+            # SHIFT+S, the key hypr/submaps.conf uses. Bare `s` in this chord
+            # is already "Search wifi" in both sessions.
+            Key(["shift"], "s", lazy.spawn("ati-bar-action tide toggleWifiQr"),
+                desc="WiFi QR code"),
+            Key(["shift"], "k", lazy.spawn("ati-bar-action tide showPicker windows"),
+                desc="Windows picker"),
             Key(
                 [],
                 "c",
-                lazy.spawn("theme-toggle"),
-                desc="Theme picker (rofi)",
+                lazy.spawn("ati-bar-action tide toggleThemePicker"),
+                desc="Theme picker (island / rofi palette)",
             ),
             # --- Take a screenshot v2 of dm-maim ---
             Key(
-                [], "i", lazy.spawn("dm-satty"), desc="Take a screenshot v2 of dm-maim"
+                [], "i", lazy.spawn("ati-bar-action tide showPicker screenshot"), desc="Take a screenshot v2 of dm-maim"
             ),
             # --- Kill processes ---
-            Key([], "k", lazy.spawn("rofi-kill"), desc="Kill processes "),
+            Key([], "k", lazy.spawn("ati-bar-action tide showPicker processes"), desc="Kill processes "),
             # --- View manpages ---
-            Key([], "m", lazy.spawn("dm-man -r"), desc="View manpages"),
+            Key([], "m", lazy.spawn("ati-bar-action tide showPicker man"), desc="View manpages"),
             # --- Store and copy notes ---
             # Moved off n (now the WiFi picker) to o -- "nOte". g/j/u/v/y are
             # the other free letters in this chord.
-            Key([], "o", lazy.spawn("dm-note -r"), desc="Store and copy notes"),
+            Key([], "o", lazy.spawn("ati-bar-action tide showPicker notes"), desc="Store and copy notes"),
             # --- rofi password menu ---
             # Removed: a second Key([], "p") in this same chord, so it
             # duplicated the binding above and only one could ever win.
             # It spawned `rofi-pass`, the frontend for pass(1) -- both
             # are installed, but ~/.password-store does not exist, so it
             # had no vault to read either way. Passwords now go through
-            # rofi_pass (Vaultwarden via rbw), bound above.
+            # ati-pass (Vaultwarden via rbw), bound above.
             # --- youtube menu ---
             Key(
                 [],
                 "y",
-                lazy.spawn("dm-youtube -r"),
+                lazy.spawn("ati-bar-action tide showPicker youtube"),
                 desc="youtube menu",
             ),
             # --- logout menu ---
-            Key([], "q", lazy.spawn("dm-logout -r"), desc="Logout menu"),
+            Key([], "q", lazy.spawn("ati-bar-action tide togglePowerMenu"), desc="Logout menu"),
             # --- record  Version2 ---
-            Key([], "r", lazy.spawn("dm-recordV2"), desc="record"),
+            Key([], "r", lazy.spawn("ati-bar-action tide showPicker record"), desc="record"),
             # ---  Spell check menu ---
-            Key([], "s", lazy.spawn("dm-spellcheck -r"), desc="Spell check menu"),
+            Key([], "s", lazy.spawn("ati-bar-action tide showPicker spellcheck"), desc="Spell check menu"),
             # --- Search weather ---
             # Disabled: `w` now opens the WiFi picker (chord above).
             # --- Open todo manager ---
-            Key([], "t", lazy.spawn("rofi_todo"), desc="Open todo manager"),
+            Key([], "t", lazy.spawn("ati-bar-action tide showPicker todo"), desc="Open todo manager"),
             # --- screen light ---
-            Key([], "l", lazy.spawn("rofi_light"), desc="screen light"),
+            Key([], "l", lazy.spawn("ati-bar-action tide showPicker brightness"), desc="screen light"),
             # --- PDF conversions ---
             # "v" for conVert: p/f/d/c are all taken in this chord, and
-            # rofi_ilovepdf had no trigger at all -- it was reachable only by
+            # ati-ilovepdf had no trigger at all -- it was reachable only by
             # typing its name in a shell, despite all six of its dependencies
             # (rofi, libreoffice, imagemagick, ghostscript, poppler, qpdf)
             # being installed.
-            Key([], "v", lazy.spawn("rofi_ilovepdf"), desc="PDF conversions"),
+            Key([], "v", lazy.spawn("ati-bar-action tide showPicker ilovepdf"), desc="PDF conversions"),
             # NOTE:  workspace switching inside the modes ("by using 1,2,3,4,5,6,7,8,9,0")
             *group_keys(),
         ],
@@ -6514,6 +8016,28 @@ keys = [
             Key([], "z", lazy.spawn("gromit-mpx -z"), desc="Gromit: undo "),
             Key([], "r", lazy.spawn("gromit-mpx -y"), desc="Gromit: redo "),
             Key([], "v", lazy.spawn("gromit-mpx -v"), desc="Gromit: toggle visibility"),
+            # Requested: "s should take screenshot for the things I wrote...
+            # the whole screen... not just the fullscreen without the text" —
+            # the annotation ink has to be IN the image, not a bare desktop
+            # capture. maim reads the actual composited screen (XGetImage on
+            # the root window), the same way this repo's own
+            # scripts/screenshot-area.sh already does — that includes
+            # gromit's own window contents exactly as they appear on
+            # screen, no different from any other on-screen window. Saved
+            # to ~/Screenshots (SHOT_DIR in hypr/scripts/island-picker.py,
+            # same directory the Hyprland-side screenshot picker uses) so
+            # both sessions' screenshots land in one place.
+            Key(
+                [],
+                "s",
+                lazy.spawn(
+                    "sh -c 'mkdir -p ~/Screenshots && "
+                    "f=~/Screenshots/gromit-$(date +%Y%m%d-%H%M%S).png && "
+                    "maim \"$f\" && "
+                    "notify-send \"Screenshot\" \"Saved $f\"'"
+                ),
+                desc="Gromit: screenshot (annotated)",
+            ),
             # NOTE:  workspace switching inside the modes ("by using 1,2,3,4,5,6,7,8,9,0")
             *group_keys(),
             Key([], "q", lazy.ungrab_chord()),
@@ -7071,7 +8595,7 @@ groups.append(
 
 
 # --------------------------------------------------------------------------
-# Keep dropdowns above fullscreen windows.
+# Keep dropdowns -- and the mpv PiP window -- above fullscreen windows.
 #
 # Symptom: with a dropdown open, fullscreening any other window buried the
 # dropdown for good -- toggling it off and on did not lift it back, the
@@ -7107,6 +8631,21 @@ groups.append(
 # True, ordered so that a SMALLER tuple is a higher layer (index 0 is
 # _NET_WM_TYPE_DESKTOP at the bottom), which puts index 5 on top.
 #
+# The mpv PiP window had the same problem from the other direction, and it
+# needs one more step than the dropdowns do. set_pip_mode() marks it with
+# keep_above(True), which is _NET_WM_STATE_ABOVE -- layer 3, together with
+# the docks. Both a focused fullscreen window (layer 4) and any dropdown
+# (layer 5) therefore sit above it, which is the two symptoms seen: opening
+# a dropdown covered the PiP, and fullscreening anything buried it. A PiP
+# that can be covered is not much of a PiP, so it goes above BOTH.
+#
+# There is no seventh flag to set for that, but there does not need to be:
+# these tuples are only ever compared with each other, smaller meaning
+# higher, so the all-False tuple is a valid layer one step above the
+# scratchpad one. Nothing in change_layer() cares how many Trues a tuple
+# holds -- it sorts windows into `lower`, `higher` and `same` by <, > and ==
+# and does nothing else with the value.
+#
 # X11 only -- guarded so that the config still loads under the Wayland
 # backend, where this module does not exist.
 # --------------------------------------------------------------------------
@@ -7120,6 +8659,7 @@ else:
     # restart: without it each restart would wrap the previous wrapper.
     if not getattr(_X11Window.get_layering_information, "_scratchpads_on_top", False):
         _SCRATCHPAD_LAYER = (False, False, False, False, False, True)
+        _PIP_LAYER = (False, False, False, False, False, False)
         _layering_unpatched = _X11Window.get_layering_information
 
         def _owned_by_scratchpad(win):
@@ -7133,8 +8673,30 @@ else:
                             return True
             return False
 
+        def _is_pip_mpv(win):
+            """True only for an mpv window currently in PiP, not every mpv.
+
+            A centred mpv is an ordinary window and must stack like one --
+            pinning every tracked mpv on top would make Mod+f on a video
+            behave as if nothing were fullscreen.
+            """
+            entry = mpv_manager.tracked.get(getattr(win, "wid", None))
+            # `entry["win"] is win` because wids are reused by the X server
+            # once a window is destroyed, and _live() only prunes the tracked
+            # dict when something asks it to.
+            return bool(entry and entry.get("pip") and entry.get("win") is win)
+
         def _layering_with_scratchpads_on_top(self):
-            if _owned_by_scratchpad(self):
+            # This runs once per window per restack, so both tests are
+            # deliberately cheap: a dict lookup, then a walk of the (single)
+            # ScratchPad group's handful of dropdowns.
+            if _is_pip_mpv(self):
+                return _PIP_LAYER
+            # An app that opened while something was fullscreen shares the
+            # scratchpad layer for as long as that fullscreen lasts -- there
+            # is no bool tuple strictly between the two. See
+            # scripts/above_fullscreen.py.
+            if _owned_by_scratchpad(self) or _promoted_above_fullscreen(self):
                 return _SCRATCHPAD_LAYER
             return _layering_unpatched(self)
 
@@ -7167,14 +8729,33 @@ keys.extend(
             name="Display-Mode",
             desc="Display / xrandr layout picker",
         ),
-        Key([mod2], "5", lazy.group["scratchpad"].dropdown_toggle("calc")),
+        Key([mod2], "5",
+            island_or("toggleCalculator",
+                      lambda q: q.groups_map["scratchpad"].dropdown_toggle("calc")),
+            desc="Calculator: qalculate scratchpad / the island's calculator"),
         Key([mod2], "8", lazy.group["scratchpad"].dropdown_toggle("whats")),
         Key([mod2], "9", lazy.group["scratchpad"].dropdown_toggle("deepseek")),
         Key([mod2], "0", lazy.group["scratchpad"].dropdown_toggle("chatgpt")),
+        # ---- THE DROP SHELF, THROUGH THE WRAPPER AND NOT STRAIGHT AT THE GTK APP ----
+        #
+        # This called qdrop.py directly, which is the OLD GTK shelf. The island
+        # has its own, rebuilt in Quickshell (qml/qdrop/QdropShelf.qml), and it
+        # is the one that can actually receive a drag -- the thing the GTK one
+        # could never do.
+        #
+        # scripts/qdrop.sh is the chooser both sessions are supposed to go
+        # through: it tries the island's `qdrop` IPC first and falls back to
+        # qdrop.py when no island is running, so the key follows the bar. It
+        # lives under hypr/scripts for historical reasons only -- there is no
+        # hyprctl in it, and it was verified working from this X11 session
+        # before this binding was changed.
+        #
+        # Same key as Hyprland's ($alt SHIFT D in binds.conf).
         Key(
             [mod2, "shift"],
             "d",
-            lazy.spawn("python3 " + os.path.expanduser("~/.config/qtile/scripts/qdrop.py") + " --toggle"),
+            lazy.spawn(os.path.expanduser("~/.config/hypr/scripts/qdrop.sh") + " --toggle"),
+            desc="Drop shelf: the island's, or the GTK one when it is down",
         ),
     ]
 )
@@ -7199,7 +8780,12 @@ keys.extend(
 layout_theme = {
     "border_width": 3,
     "margin": 5,
-    "border_focus": colors[8],
+    # ACCENT, not colors[8] — see ACCENT's own comment at its definition.
+    # Was a bare palette slot that happened to equal the GroupBox's active
+    # colour by coincidence on some themes and not others (colors[8] vs
+    # accent_of_mode agree only when a theme's hand-picked accent happens
+    # to land on the cyan slot); now the same value by construction.
+    "border_focus": ACCENT,
     "border_normal": colors[1],
 }
 
@@ -7567,6 +9153,25 @@ if __name__ in ["config", "__main__"]:
 # │░░▀░▀░░▀░▀░▀▀▀░▀▀▀░▀▀▀░▀▀▀│
 # ╚──────────────────────────╝
 
+# mod+middle-click's own bring_to_front(), wired through restack_docks too.
+#
+# Reported: "why the popups not always on top". bring_to_front() is a raw
+# X stackmode=Above call (see restack_docks()'s own docstring) -- the other
+# four call sites in this file all run inside a client_managed handler, so
+# even before this fix the ALSO-subscribed deferred restack caught them
+# within 50ms. This bind fires no hook of any kind: mod+middle-click on any
+# window raises it over the island with nothing ever scheduled to notice,
+# and it stays there until some UNRELATED focus change fixes it by
+# accident. Calling restack_docks() here closes the one gap that had no
+# safety net at all.
+def _bring_to_front_and_restack(qtile):
+    win = qtile.current_window
+    if win is None:
+        return
+    win.bring_to_front()
+    restack_docks()
+
+
 # Drag floating layouts.
 # Move windows with SUPER instead of ALT
 mouse = [
@@ -7582,7 +9187,7 @@ mouse = [
         lazy.window.set_size_floating(),
         start=lazy.window.get_size(),
     ),
-    Click([mod], "Button2", lazy.window.bring_to_front()),
+    Click([mod], "Button2", lazy.function(_bring_to_front_and_restack)),
 ]
 
 
@@ -7592,7 +9197,9 @@ follow_mouse_focus = True
 bring_front_click = False
 cursor_warp = False
 floating_layout = layout.Floating(
-    border_focus=colors[7],
+    # ACCENT — see its definition's comment and layout_theme's border_focus
+    # just above, which gets the same value for the same reason.
+    border_focus=ACCENT,
     border_width=_s(2),
     float_rules=[
         # Run the utility of `xprop` to see the wm class and name of an X client.
@@ -7623,7 +9230,7 @@ floating_layout = layout.Floating(
         # wastes most of it. Floating keeps the phone's aspect ratio,
         # which is the whole point of looking at it.
         Match(wm_class="scrcpy"),
-        # phone_screen's pairing QR. It asks feh for a small centred
+        # ati-phone-screen's pairing QR. It asks feh for a small centred
         # geometry, and a tiled window discards that request and stretches
         # a 260px code across a whole tile. The Match(title="feh") below
         # does not cover it: this window sets its own title.
@@ -7635,12 +9242,12 @@ floating_layout = layout.Floating(
         Match(wm_class="satty"),  # satty
         Match(wm_class="emacs"),  # emacs
         Match(title="link-preview"),  # preview of nvim (qutebrowser edit link)
-        # rofi_docs viewer: README / TROUBLESHOOTING / nvim, centred by
+        # ati-docs viewer: README / TROUBLESHOOTING / nvim, centred by
         # _float_and_center_docs. wm_class, not title, so the rule wins at
         # group.add() before the window can enter the tiling layout.
         Match(wm_class="docs-view"),
-        Match(wm_class="clip-view"),  # copyq_rofi alt+w full-text preview
-        Match(wm_class="imv"),  # copyq_rofi alt+w image preview
+        Match(wm_class="clip-view"),  # ati-copyq-rofi alt+w full-text preview
+        Match(wm_class="imv"),  # ati-copyq-rofi alt+w image preview
         # Master-password prompt (rbw / gpg). Sized and centred by
         # _float_and_center_pinentry; this rule is what stops it entering
         # the tiling layout in the first place, since it maps as

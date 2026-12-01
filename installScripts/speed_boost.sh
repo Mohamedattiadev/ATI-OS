@@ -301,6 +301,20 @@ else
 fi
 
 # =====================================================
+# Boot trims: docker on first use, no wait for the network
+# =====================================================
+info "[boot] docker.socket, NetworkManager-wait-online"
+
+# ~2.7s of boot for docker+containerd; the socket starts it on first `docker`.
+if systemctl cat docker.socket &>/dev/null; then
+  sudo systemctl disable docker.service containerd.service 2>/dev/null || true
+  sudo systemctl enable docker.socket && ok "docker starts on first use"
+fi
+# ~5s of boot; nothing on this desktop needs the network before login.
+sudo systemctl disable NetworkManager-wait-online.service 2>/dev/null \
+  && ok "NetworkManager-wait-online disabled" || true
+
+# =====================================================
 # DONE
 # =====================================================
 echo

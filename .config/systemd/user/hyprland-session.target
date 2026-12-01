@@ -1,0 +1,8 @@
+# Started by hypr/autostart.conf once the session environment is exported,
+# so units that need the display (voxtype, wayscriber, portals) start after
+# WAYLAND_DISPLAY exists instead of failing at TTY login.
+[Unit]
+Description=Hyprland session
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target

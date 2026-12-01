@@ -5,12 +5,21 @@ import "../controlcenter"
 
 // FORK: one shared scale factor for every island surface.
 import "../common/Metrics.js" as Metrics
+// FORK: the shared motion system — one spring for geometry, one
+// critically damped curve for opacity. See qml/common/Motion.js.
+import "../common/Motion.js" as Motion
+import "../common"
 
 Item {
     id: root
 
     signal controlPressed()
     signal backgroundClicked()
+    // FORK: Escape / q. Same gap as the control centre — this layer already
+    // had the ONE keyboard path the shell needed for it (the timer field's
+    // OnDemand grab), so it was easy to miss that there was no way to
+    // dismiss the player from the keyboard at all.
+    signal closeRequested()
     signal keyboardFocusRequested()
     signal keyboardFocusReleased()
     signal previousRequested()
@@ -29,7 +38,7 @@ Item {
     property real trackProgress: 0
     property var activePlayer: null
     property string iconFontFamily: userConfig.iconFontFamily
-    property string textFontFamily: userConfig.textFontFamily
+    property string textFontFamily: SystemFont.family
     property int timerSelectedHours: 0
     property int timerSelectedMinutes: 5
     property int timerTotalSeconds: 300
@@ -45,6 +54,43 @@ Item {
     readonly property real pageSlideDistance: Math.max(1, viewport.width + 24)
 
     readonly property bool isPlaying: activePlayer && activePlayer.playbackState === MprisPlaybackState.Playing
+
+    // FORK — the album line the spec asks for, taken straight off the player
+    // rather than plumbed through DynamicIslandWindow: `activePlayer` is
+    // already handed to this layer, and MprisPlayer publishes trackAlbum next
+    // to the title and artist this card was already drawing.
+    readonly property string currentAlbum: activePlayer && activePlayer.trackAlbum
+        ? String(activePlayer.trackAlbum) : ""
+
+    //
+    // FORK — the media card's own measurements, and the one number it
+    // publishes upwards.
+    //
+    // DESIGN-SPEC.md's media card is "88 px album art · bold two-line title ·
+    // album and artist underneath · transport controls". The art was 60 in
+    // source and Metrics.px(60) = 55 on screen — a third of the size the
+    // design calls for, on the one element of the card that is a picture.
+    //
+    // artSize is a min() and not the flat Metrics.px(88) on purpose. The
+    // capsule's height for `expanded` is a literal in DynamicIslandWindow.qml
+    // (Metrics.px(190) = 175) and that file is not this pass's to edit, so a
+    // flat 81 would draw a card 20 px taller than the shape holding it and
+    // the capsule's own `clip: true` would eat the transport row — exactly
+    // the failure the old comment on that literal records happening at 122.
+    // Clamping instead means the card is right at whatever height it is
+    // given: 67 px of art today, 81 the moment the capsule reads
+    // preferredHeight below, and never a row cut off in between.
+    //
+    readonly property real cardMargin: Metrics.pad(18)
+    readonly property real rowGap: Metrics.px(12)
+    readonly property real scrubberHeight: Metrics.px(18)
+    readonly property real transportHeight: Metrics.px(36)
+    readonly property real chromeHeight: cardMargin * 2 + rowGap * 2
+        + scrubberHeight + transportHeight
+    readonly property real desiredArtSize: Metrics.px(88)
+    readonly property real artSize: Math.max(Metrics.px(52),
+        Math.min(desiredArtSize, height - chromeHeight))
+    readonly property real preferredHeight: chromeHeight + desiredArtSize
 
     function visualizerLevel(index) {
         const phase = visualizerPhase + index * 0.78;
@@ -124,6 +170,40 @@ Item {
 
     anchors.fill: parent
     opacity: showCondition ? 1 : 0
+    focus: showCondition
+    activeFocusOnTab: true
+
+    Keys.onPressed: function(event) {
+        switch (event.key) {
+        case Qt.Key_Escape:
+        case Qt.Key_Q:
+            // The timer page first. Escape reaches this handler by bubbling
+            // out of the hour/minute TextInput, which does not consume it —
+            // so on page 1 the first Escape is nearly always "get me out of
+            // this field", and dismissing the whole player on it would throw
+            // away a duration the user was halfway through typing. Paging
+            // back also has to take the focus item away from the input by
+            // hand: settlePage releases the shell's keyboard GRAB, but the
+            // TextInput keeps Qt's focus and would go on swallowing letters
+            // typed at a page it is no longer on.
+            //
+            // `q` is deliberately not given the same step-back. While the
+            // input has focus it never reaches this switch — TextInput
+            // consumes printable keys whether or not IntValidator accepts
+            // them — so a `q` that arrives here was typed at the player
+            // itself, where it can only mean close.
+            if (event.key === Qt.Key_Escape && root.currentPage === 1) {
+                root.showPage(0);
+                root.forceActiveFocus();
+            } else {
+                root.closeRequested();
+            }
+            event.accepted = true;
+            break;
+        default:
+            break;
+        }
+    }
 
     onShowConditionChanged: {
         if (!showCondition) {
@@ -135,10 +215,23 @@ Item {
         updateKeyboardFocusForPage();
     }
 
+    // FORK: one choreography for every layer in the shell.
+    // Was `showCondition ? 300 : 100` on Easing.InOutQuad — one of
+    // eight hand-picked in-durations and six out-durations that agreed
+    // with neither each other nor the 400 ms the shape takes. See
+    // Motion.js, "CONTENT CHOREOGRAPHY", for the measurement.
     Behavior on opacity {
-        NumberAnimation {
-            duration: showCondition ? 300 : 100
-            easing.type: Easing.InOutQuad
+        SequentialAnimation {
+            // The delay is what keeps the content from being painted
+            // inside a capsule that is still the wrong size for it.
+            PauseAnimation { duration: showCondition ? Motion.contentDelay() : 0 }
+            NumberAnimation {
+                duration: showCondition ? Motion.fadeInDuration() : Motion.fadeOutDuration()
+                // Critically damped: opacity is clamped 0-1 and an
+                // overshooting fade reads as a cut. Motion.js says why.
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.fade()
+            }
         }
     }
 
@@ -154,7 +247,8 @@ Item {
             from: pageSettleAnimation.startProgress
             to: pageSettleAnimation.endProgress
             duration: 220
-            easing.type: Easing.OutCubic
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.spring()   // FORK: was Easing.OutCubic
         }
 
         ScriptAction {
@@ -259,23 +353,30 @@ Item {
 
                 Column {
                     anchors.fill: parent
-                    anchors.margins: Metrics.pad(20)
-                    spacing: Metrics.px(14)
+                    anchors.margins: root.cardMargin
+                    spacing: root.rowGap
 
                     Item {
+                        id: headerRow
                         width: parent.width
-                        height: Metrics.px(60)
+                        height: root.artSize
 
                         Row {
+                            id: artRow
                             anchors.left: parent.left
+                            anchors.right: eqBlock.left
+                            anchors.rightMargin: Metrics.px(10)
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: Metrics.px(16)
+                            spacing: Metrics.px(14)
 
                             Rectangle {
-                                width: Metrics.px(60)
-                                height: Metrics.px(60)
-                                radius: Metrics.px(14)
-                                color: "#2c2c2e"
+                                width: root.artSize
+                                height: root.artSize
+                                // Radius tracks the art rather than sitting at
+                                // a literal 14: the same corner on a 55 px
+                                // square and an 81 px one are different shapes.
+                                radius: Math.round(root.artSize * 0.22)
+                                color: IslandTheme.surfaceRaised
                                 clip: true
 
                                 Image {
@@ -283,38 +384,61 @@ Item {
                                     source: currentArtUrl
                                     fillMode: Image.PreserveAspectCrop
                                     visible: source.toString() !== ""
-                                    sourceSize: Qt.size(120, 120)
+                                    // Was a flat 120 — half the pixels the art
+                                    // now asks for on a hidpi-ish redraw.
+                                    sourceSize: Qt.size(root.artSize * 2, root.artSize * 2)
                                 }
                             }
 
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
-                                spacing: Metrics.px(4)
+                                width: parent.width - root.artSize - artRow.spacing
+                                spacing: Metrics.px(3)
 
+                                // Two lines, per the spec, and wrapped rather
+                                // than elided on the first: a single elided
+                                // line of a long title is the half of the card
+                                // that says what is playing.
                                 Text {
+                                    width: parent.width
                                     text: currentTrack
-                                    color: "white"
-                                    font.pixelSize: userConfig.bodyFontSize
+                                    color: IslandTheme.textPrimary
+                                    font.pixelSize: Metrics.font(userConfig.bodyFontSize + 2)
                                     font.family: textFontFamily
                                     font.weight: Font.DemiBold
                                     font.letterSpacing: -0.15
-                                    width: Metrics.px(180)
+                                    wrapMode: Text.WordWrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                    lineHeight: 1.15
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: currentArtist
+                                    color: IslandTheme.textSecondary
+                                    font.pixelSize: Metrics.font(userConfig.bodyFontSize - 1)
+                                    font.family: textFontFamily
+                                    font.weight: Font.Medium
                                     elide: Text.ElideRight
                                 }
 
                                 Text {
-                                    text: currentArtist
-                                    color: "#8e8e93"
-                                    font.pixelSize: userConfig.bodyFontSize - Metrics.px(2)
+                                    width: parent.width
+                                    visible: root.currentAlbum !== ""
+                                             && root.currentAlbum !== currentTrack
+                                    text: root.currentAlbum
+                                    color: IslandTheme.textMuted
+                                    font.pixelSize: Metrics.font(userConfig.bodyFontSize - 1)
                                     font.family: textFontFamily
-                                    font.weight: Font.Medium
-                                    width: Metrics.px(200)
+                                    font.weight: Font.Normal
                                     elide: Text.ElideRight
                                 }
                             }
                         }
 
                         Item {
+                            id: eqBlock
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             width: Metrics.px(44)
@@ -334,20 +458,22 @@ Item {
                                             ? 6 + (parent.height - 6) * visualizerLevel(index)
                                             : 6 + (parent.height - 6) * pausedVisualizerLevel(index)
                                         radius: Metrics.px(2)
-                                        color: isPlaying ? "#b56cff" : "#5f4b72"
+                                        color: isPlaying ? IslandTheme.accent : IslandTheme.accentSoft
                                         anchors.verticalCenter: parent.verticalCenter
 
                                         Behavior on height {
                                             NumberAnimation {
                                                 duration: isPlaying ? 120 : 260
-                                                easing.type: Easing.InOutQuad
+                                                easing.type: Easing.BezierSpline
+                                                easing.bezierCurve: Motion.spring()   // FORK: was Easing.InOutQuad
                                             }
                                         }
 
                                         Behavior on color {
                                             ColorAnimation {
                                                 duration: isPlaying ? 140 : 280
-                                                easing.type: Easing.InOutQuad
+                                                easing.type: Easing.BezierSpline
+                                                easing.bezierCurve: Motion.fade()   // FORK: was Easing.InOutQuad
                                             }
                                         }
                                     }
@@ -358,14 +484,20 @@ Item {
 
                     Item {
                         width: parent.width
-                        height: Metrics.px(16)
+                        height: root.scrubberHeight
 
+                        // FORK: was `bodyFontSize - Metrics.px(4)` = 8 px.
+                        // These two labels bypassed Metrics.font(), so the 9 px
+                        // floor never saw them and they rendered a full size
+                        // below anything else on the card. 10 px, and through
+                        // font() this time, so the floor applies.
                         Text {
                             id: timeL
                             anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
                             text: timePlayed
-                            color: "#8e8e93"
-                            font.pixelSize: userConfig.bodyFontSize - Metrics.px(4)
+                            color: IslandTheme.textSecondary
+                            font.pixelSize: Metrics.font(userConfig.bodyFontSize - 2)
                             font.family: textFontFamily
                             font.weight: Font.Medium
                         }
@@ -377,29 +509,81 @@ Item {
                             anchors.margins: Metrics.pad(12)
                             height: Metrics.px(6)
                             radius: Metrics.px(3)
-                            color: "#333333"
+                            color: IslandTheme.trackEmpty
 
+                            // FORK: the fill animates its PROGRESS, not its
+                            // width, and it does so on the critically damped
+                            // curve rather than the spring. Two separate bugs
+                            // shared one Behavior.
+                            //
+                            // 1. The spring overshoots ~1.54% of the travel by
+                            //    construction (Motion.overshoot()). This width
+                            //    is `parent.width * trackProgress` with
+                            //    trackProgress clamped 0..1, so it is the
+                            //    slider case Motion.js's own header already
+                            //    calls out: at the end of a track the fill is
+                            //    drawn ~1.5% wider than the grey track behind
+                            //    it, white spilling past a rounded end cap,
+                            //    for the ~100 ms the peak lasts. The header
+                            //    lists `animatedProgress` under fade for
+                            //    exactly this reason; the timer ring 230 lines
+                            //    down this same file already does it right.
+                            //
+                            // 2. Worse, and the reason this is a motion bug
+                            //    and not a pedantry: `parent.width` is not
+                            //    constant. The player lives inside mainCapsule
+                            //    and the capsule morphs from 156 px to its
+                            //    expanded width when the panel opens
+                            //    (measured with grim). A Behavior on `width`
+                            //    cannot distinguish "the song advanced one
+                            //    second" from "the container just grew 400 px"
+                            //    — so every open ran a 500 ms animation on the
+                            //    fill that was chasing the capsule instead of
+                            //    riding inside it. Same failure as the icon
+                            //    strip's Behavior on x, which was removed for
+                            //    it two commits ago.
+                            //
+                            // Moving the Behavior onto the 0..1 lets the
+                            // parent.width term pass through untouched, so the
+                            // fill scales with the capsule frame-for-frame and
+                            // only genuine progress changes animate.
+                            //
+                            // 500 ms is kept. mpris position updates land
+                            // roughly once a second, so the animation has to
+                            // occupy a good fraction of the gap or the bar
+                            // ticks; the timer ring uses 700 for the same
+                            // reason and is fed at the same rate.
                             Rectangle {
-                                height: parent.height
-                                radius: Metrics.px(3)
-                                color: "white"
-                                width: parent.width * trackProgress
+                                id: trackFill
 
-                                Behavior on width {
+                                property real animatedTrackProgress: root.trackProgress
+
+                                Behavior on animatedTrackProgress {
                                     NumberAnimation {
                                         duration: 500
-                                        easing.type: Easing.OutCubic
+                                        easing.type: Easing.BezierSpline
+                                        easing.bezierCurve: Motion.fade()
                                     }
                                 }
+
+                                height: parent.height
+                                radius: Metrics.px(3)
+                                // The played portion of the seek bar. `trackFill` is the
+                                // role for exactly this and follows the accent, so the
+                                // bar agrees with the rest of the shell instead of
+                                // being the one white element on a themed surface.
+                                color: IslandTheme.trackFill
+                                width: parent.width * trackFill.animatedTrackProgress
                             }
                         }
 
                         Text {
                             id: timeR
                             anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
                             text: timeTotal
-                            color: "#8e8e93"
-                            font.pixelSize: userConfig.bodyFontSize - Metrics.px(4)
+                            color: IslandTheme.textSecondary
+                            font.pixelSize: Metrics.font(userConfig.bodyFontSize - 2)
                             font.family: textFontFamily
                             font.weight: Font.Medium
                         }
@@ -407,7 +591,7 @@ Item {
 
                     Item {
                         width: parent.width
-                        height: Metrics.px(36)
+                        height: root.transportHeight
 
                         Row {
                             anchors.centerIn: parent
@@ -422,9 +606,29 @@ Item {
                                     NumberAnimation { duration: 100 }
                                 }
 
+                                // Reported: "the circle chip... miss and
+                                // don't have bg color" — these three transport
+                                // buttons were bare canvas glyphs with no plate
+                                // behind them at all, unlike every other icon
+                                // button in this shell (see WindowRingStrip's
+                                // iconPlate for the same shape, radius width/2,
+                                // IslandTheme.surfaceRaised — already this
+                                // file's own convention, used a few lines up
+                                // for the album-art placeholder). Sized a
+                                // little larger than the 28px glyph box so the
+                                // circle reads as a button, not a tight
+                                // outline around the ink.
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: Metrics.px(40)
+                                    height: width
+                                    radius: width / 2
+                                    color: IslandTheme.surfaceRaised
+                                }
+
                                 Canvas {
                                     anchors.fill: parent
-                                    property color fillColor: prevArea.pressed ? "#888" : "white"
+                                    property color fillColor: prevArea.pressed ? IslandTheme.textMuted : IslandTheme.textPrimary
 
                                     onFillColorChanged: requestPaint()
                                     onPaint: {
@@ -471,19 +675,29 @@ Item {
                                     NumberAnimation { duration: 100 }
                                 }
 
+                                // See the matching Rectangle on the prev
+                                // button above for why this exists.
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: Metrics.px(40)
+                                    height: width
+                                    radius: width / 2
+                                    color: IslandTheme.surfaceRaised
+                                }
+
                                 Row {
                                     anchors.centerIn: parent
                                     spacing: Metrics.px(6)
                                     visible: activePlayer && activePlayer.playbackState === MprisPlaybackState.Playing
 
-                                    Rectangle { width: 6; height: 20; radius: 2; color: playArea.pressed ? "#888" : "white" }
-                                    Rectangle { width: 6; height: 20; radius: 2; color: playArea.pressed ? "#888" : "white" }
+                                    Rectangle { width: 6; height: 20; radius: 2; color: playArea.pressed ? IslandTheme.textMuted : IslandTheme.textPrimary }
+                                    Rectangle { width: 6; height: 20; radius: 2; color: playArea.pressed ? IslandTheme.textMuted : IslandTheme.textPrimary }
                                 }
 
                                 Canvas {
                                     anchors.fill: parent
                                     visible: !activePlayer || activePlayer.playbackState !== MprisPlaybackState.Playing
-                                    property color fillColor: playArea.pressed ? "#888" : "white"
+                                    property color fillColor: playArea.pressed ? IslandTheme.textMuted : IslandTheme.textPrimary
 
                                     onFillColorChanged: requestPaint()
                                     onPaint: {
@@ -525,9 +739,19 @@ Item {
                                     NumberAnimation { duration: 100 }
                                 }
 
+                                // See the matching Rectangle on the prev
+                                // button above for why this exists.
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: Metrics.px(40)
+                                    height: width
+                                    radius: width / 2
+                                    color: IslandTheme.surfaceRaised
+                                }
+
                                 Canvas {
                                     anchors.fill: parent
-                                    property color fillColor: nextArea.pressed ? "#888" : "white"
+                                    property color fillColor: nextArea.pressed ? IslandTheme.textMuted : IslandTheme.textPrimary
 
                                     onFillColorChanged: requestPaint()
                                     onPaint: {
@@ -608,7 +832,7 @@ Item {
 
         readonly property var userConfig: UserConfig
 
-        property string textFontFamily: userConfig.textFontFamily
+        property string textFontFamily: SystemFont.family
         property int timerSelectedHours: 0
         property int timerSelectedMinutes: 5
         property int timerTotalSeconds: 300
@@ -686,7 +910,8 @@ Item {
         Behavior on animatedProgress {
             NumberAnimation {
                 duration: 700
-                easing.type: Easing.InOutCubic
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.fade()   // FORK: was Easing.InOutCubic
             }
         }
 
@@ -707,6 +932,13 @@ Item {
                     width: Metrics.px(104)
                     height: Metrics.px(104)
 
+                    // A Canvas is not a binding: its colours are read inside
+                    // onPaint, and onPaint only runs when asked. Without this
+                    // the ring keeps the previous palette until the timer
+                    // next advances — which for a paused timer is never.
+                    readonly property color repaintOnThemeChange: IslandTheme.accent
+                    onRepaintOnThemeChangeChanged: requestPaint()
+
                     onPaint: {
                         const ctx = getContext("2d");
                         const centerX = width / 2;
@@ -722,13 +954,13 @@ Item {
                         ctx.lineWidth = lineWidth;
 
                         ctx.beginPath();
-                        ctx.strokeStyle = "#2b2e35";
+                        ctx.strokeStyle = IslandTheme.trackEmpty;
                         ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
                         ctx.stroke();
 
                         if (progress > 0) {
                             ctx.beginPath();
-                            ctx.strokeStyle = "#ff9f0a";
+                            ctx.strokeStyle = IslandTheme.accent;
                             ctx.arc(centerX, centerY, radius, startAngle, endAngle, true);
                             ctx.stroke();
                         }
@@ -738,7 +970,7 @@ Item {
                 Text {
                     anchors.centerIn: progressRing
                     text: timerRoot.timeText
-                    color: "#ffffff"
+                    color: IslandTheme.textPrimary
                     font.pixelSize: timerRoot.displaySeconds >= 3600 ? timerRoot.userConfig.bodyFontSize + Metrics.px(2) : timerRoot.userConfig.bodyFontSize + Metrics.px(8)
                     font.family: timerRoot.textFontFamily
                     font.weight: Font.DemiBold
@@ -762,7 +994,7 @@ Item {
 
                         width: (parent.width - 8) / 2
                         height: parent.height
-                        label: "时"
+                        label: "hr"
                         text: "0"
                         textFontFamily: timerRoot.textFontFamily
                         onKeyboardFocusRequested: {
@@ -780,7 +1012,7 @@ Item {
 
                         width: (parent.width - 8) / 2
                         height: parent.height
-                        label: "分"
+                        label: "min"
                         text: "05"
                         textFontFamily: timerRoot.textFontFamily
                         onKeyboardFocusRequested: {
@@ -870,9 +1102,9 @@ Item {
                 anchors.fill: parent
                 anchors.margins: 1
                 radius: Metrics.px(9)
-                color: StyleTokens.transparent
+                color: "transparent"
                 border.width: 1
-                border.color: input.activeFocus ? "#ff9f0a" : "#2b2e35"
+                border.color: input.activeFocus ? IslandTheme.accent : IslandTheme.hairlineStrong
             }
 
             MouseArea {
@@ -902,9 +1134,9 @@ Item {
 
                     width: Metrics.px(42)
                     property bool sanitizing: false
-                    color: "#f5f5f7"
-                    selectionColor: "#ff9f0a"
-                    selectedTextColor: "#111111"
+                    color: IslandTheme.textPrimary
+                    selectionColor: IslandTheme.accent
+                    selectedTextColor: IslandTheme.accentInk
                     font.pixelSize: UserConfig.bodyFontSize + Metrics.px(2)
                     font.family: inputRoot.textFontFamily
                     font.weight: Font.DemiBold
@@ -934,7 +1166,7 @@ Item {
 
                 Text {
                     text: inputRoot.label
-                    color: "#9b9da4"
+                    color: IslandTheme.textMuted
                     font.pixelSize: UserConfig.bodyFontSize - Metrics.px(3)
                     font.family: inputRoot.textFontFamily
                     font.weight: Font.Medium
@@ -959,7 +1191,8 @@ Item {
         Behavior on scale {
             NumberAnimation {
                 duration: 90
-                easing.type: Easing.OutCubic
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.spring()   // FORK: was Easing.OutCubic
             }
         }
 
@@ -978,17 +1211,17 @@ Item {
                 anchors.margins: 1
                 radius: Metrics.px(9)
                 color: buttonRoot.accent
-                    ? (buttonArea.pressed ? "#d98500" : "#ff9f0a")
-                    : StyleTokens.transparent
+                    ? (buttonArea.pressed ? IslandTheme.accentPressed : IslandTheme.accent)
+                    : "transparent"
                 border.width: 1
-                border.color: buttonRoot.accent ? "#ff9f0a" : "#2b2e35"
+                border.color: buttonRoot.accent ? IslandTheme.accent : IslandTheme.hairlineStrong
             }
         }
 
         Text {
             anchors.centerIn: parent
             text: buttonRoot.label
-            color: buttonRoot.accent ? "#111111" : "#f5f5f7"
+            color: buttonRoot.accent ? IslandTheme.accentInk : IslandTheme.textPrimary
             font.pixelSize: UserConfig.bodyFontSize - Metrics.px(2)
             font.family: buttonRoot.textFontFamily
             font.weight: Font.DemiBold

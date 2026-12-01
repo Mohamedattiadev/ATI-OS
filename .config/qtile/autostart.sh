@@ -58,6 +58,70 @@ PICOM_GPU_FLAGS=""
 ) &
 
 # ---------------------------------------------------------
+# 2b. The bar — qtile's own, or the Tide Island
+# ---------------------------------------------------------
+# Which bar this session wears is a SAVED CHOICE, not a property of the
+# session: ~/.cache/bar-mode is written by AtiScriptsV1/bar/bar-switch and read by
+# both this session and the Hyprland one, so picking the island in Hyprland
+# and then logging into qtile lands you on the island here too.
+#
+# Only the PROCESS is started here. Hiding qtile's own bars is config.py's
+# job and it already does it — apply_bar_mode() reads the same file and the
+# startup hooks call it, so there is nothing to coordinate from out here and
+# nothing that a `mod+shift+r` could undo.
+#
+# Ordering against dunst above is load-bearing, and island.sh has the long
+# version: the island SERVES org.freedesktop.Notifications, a well-known bus
+# name has exactly one owner, and dunst has a D-Bus activation file — so
+# whichever takes the name first keeps it. island.sh clears dunst off the bus
+# itself immediately before launching, which is why this can safely come after
+# the block that starts dunst rather than having to race it.
+#
+# The island is deliberately NOT guarded on Wayland-ness. Quickshell picks its
+# own backend, and the fork's windows were split per backend precisely so this
+# works under X11 — see
+# quickshell/tide-island-fork/qml/common/BackendSurface.md.
+if [ "$(cat "$HOME/.cache/bar-mode" 2>/dev/null | tr -d '[:space:]')" = "island" ]; then
+  "$HOME/.config/hypr/scripts/island.sh" >/dev/null 2>&1 &
+else
+  # ---------------------------------------------------------
+  # 2c. popups.qml — resident even when qtile wears its OWN bar
+  # ---------------------------------------------------------
+  # Reported: "i want the hyperland theme and wallpaper chaning thing
+  # animaiton and logic works the same in qtile — this is too important."
+  #
+  # theme-animate (~/.local/bin/theme-animate) is the shared entry point
+  # every theme/wallpaper change is supposed to go through. It tries `tide
+  # applyThemeAnimated <mode>` over IPC against the island first, THEN
+  # against popups.qml, and only falls back to a plain, non-animated
+  # theme-apply if neither answers. hypr/scripts/topbar.sh already starts
+  # popups.qml for exactly this reason whenever the island is not the
+  # active bar (its own comment: "started here rather than on demand...
+  # resident, it answers at once") — this qtile session had no equivalent,
+  # so under qtile's own bar theme-animate's probe failed both ways, every
+  # time, and every theme/wallpaper change was a hard cut.
+  #
+  # qtile keeps its OWN popups (config.py imports WallpaperPopup,
+  # BluetoothPopup, DisplayPopup — see popups/*.py) and this is not meant
+  # to replace them: their keybindings still call the Python ones
+  # directly, unchanged. This process exists solely so `tide
+  # applyThemeAnimated` has somewhere to land; its OTHER IPC targets are
+  # simply unused here, which costs nothing (an unopened Loader has no
+  # window and does not poll).
+  #
+  # Guarded the same way topbar.sh guards it — `-p <dir>` matched by
+  # EQUALITY on the argv, not `pgrep -f`, which cannot tell `-p <dir>` from
+  # `-p <dir>/popups.qml` apart — so re-running this script (or logging in
+  # twice without a full logout) does not stack a second instance.
+  POPUPS_ENTRY="$HOME/.config/quickshell/tide-island-fork/popups.qml"
+  if [ -f "$POPUPS_ENTRY" ] && ! ps -eo args= | awk -v want="$POPUPS_ENTRY" \
+      '!/awk/ { for (i = 1; i < NF; i++) if ($i == "-p" && $(i + 1) == want) { found = 1 } }
+       END { exit !found }'; then
+    setsid -f quickshell -p "$POPUPS_ENTRY" >/dev/null 2>&1 &
+  fi
+fi
+
+# ---------------------------------------------------------
 # 3. Light background apps
 # ---------------------------------------------------------
 # These are harmless and quick to start.
@@ -118,10 +182,18 @@ lxqt-policykit-agent &
   # protect against is a re-login into an existing session and manual
   # re-runs of this script; both can leave a second copy alive, which is
   # what made one layout switch pop up three notifications at once.
-  pgrep -f 'keyboard_layout_watcher$' >/dev/null || keyboard_layout_watcher &
-  pgrep -f 'adhkar$' >/dev/null || adhkar &
+  pgrep -f 'ati-keyboard-layout-watcher$' >/dev/null || ati-keyboard-layout-watcher &
+  # adhkar moved out to a plugin (ARCHITECTURE.md Phase 4) and is started by
+  # the `ati-plugin sync` below, as a supervised systemd --user unit -- so it
+  # needs neither a line of its own here nor a pgrep guard. Deliberately not
+  # replaced with a plugin-specific line: the base config is not supposed to
+  # know a plugin's name any more.
   pgrep -f 'battery-events$' >/dev/null || battery-events &
   pgrep -f 'scripts/qdrop.py$' >/dev/null || python3 ~/.config/qtile/scripts/qdrop.py &
+  # Every plugin that declares a [service], started once, in BOTH sessions:
+  # the units are user-scoped, not session-scoped, so this is the same set
+  # Hyprland's autostart.conf starts, and running it twice is a no-op.
+  ati-plugin sync >/dev/null 2>&1 &
   pgrep -f 'scripts/qupdate.py$' >/dev/null || python3 ~/.config/qtile/scripts/qupdate.py --daemon &
   pgrep -f qdrop_watch.py >/dev/null || python3 ~/.config/qtile/scripts/qdrop_watch.py &
   # hintium hint daemon. alt+shift+f only feels instant if the imports are
@@ -152,7 +224,7 @@ lxqt-policykit-agent &
   if command -v onboarding-first-run >/dev/null 2>&1; then
     onboarding-first-run
   else
-    "$HOME/.config/AtiScriptsV1/onboarding-first-run"
+    "$HOME/.config/AtiScriptsV1/menu/onboarding-first-run"
   fi
 ) &
 

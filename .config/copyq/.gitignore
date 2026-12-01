@@ -7,3 +7,4 @@ copyq.lock
 # matters lives in copyq.conf (tabs=, clipboard_tab=). Tracking it meant
 # the working tree went dirty just from using the clipboard.
 copyq_tabs.ini
+*.lock*

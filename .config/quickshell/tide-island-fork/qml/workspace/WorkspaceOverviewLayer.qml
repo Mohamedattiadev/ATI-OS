@@ -7,11 +7,85 @@ import Quickshell.Hyprland
 import Quickshell.Wayland
 import Quickshell.Widgets
 import "../common"
+// FORK: the shared motion system. See qml/common/Motion.js.
+import "../common/Motion.js" as Motion
 
 Item {
     id: root
 
     readonly property var userConfig: UserConfig
+
+    // ---- KEYBOARD, AND THE FUNCTION THAT WAS ALREADY WRITTEN ----
+    //
+    // FORK: P0-3 counted this layer at 11 hover states and 0 Keys handlers,
+    // and it is the same complaint the control centre earned: the overview
+    // is opened by `$mod SHIFT GRAVE`, a KEYBOARD binding, and then could
+    // not be driven, dismissed or even closed from the keyboard. There is no
+    // submap and no compositor-side navigation while it is up, so the only
+    // way out was the pointer or pressing the opening chord again.
+    //
+    // `focusAdjacentWorkspace(rowDelta, columnDelta)` already existed, fully
+    // written, with the grid maths and the bounds check — it simply had no
+    // caller that was not a mouse. That is the same shape as the dead
+    // fade-outs and the mirrored swipe: the behaviour was built and left
+    // unreachable.
+    //
+    // Navigation DISPATCHES rather than moving a cursor, because that is
+    // this surface's model — the overview shows where you are, so moving the
+    // selection IS switching workspace, and there is no separate "commit".
+    // Enter therefore only has to close, and Escape does the same thing;
+    // both are offered because either is the one a given person reaches for.
+    Keys.onPressed: function(event) {
+        switch (event.key) {
+        case Qt.Key_Escape:
+        case Qt.Key_Q:
+            root.closeRequested();
+            event.accepted = true;
+            return;
+        case Qt.Key_Return:
+        case Qt.Key_Enter:
+            root.closeRequested();
+            event.accepted = true;
+            return;
+        case Qt.Key_H:
+        case Qt.Key_Left:
+            event.accepted = root.pickAdjacentWorkspace(0, -1);
+            return;
+        case Qt.Key_L:
+        case Qt.Key_Right:
+            event.accepted = root.pickAdjacentWorkspace(0, 1);
+            return;
+        case Qt.Key_K:
+        case Qt.Key_Up:
+            event.accepted = root.pickAdjacentWorkspace(-1, 0);
+            return;
+        case Qt.Key_J:
+        case Qt.Key_Down:
+            event.accepted = root.pickAdjacentWorkspace(1, 0);
+            return;
+        // Tab / Shift-Tab moved here from DynamicIslandWindow for the same
+        // reason the arrows did, and it was NOT obvious: they dispatched
+        // `r+1` / `r-1` through hyprlandIntegration, and a first pass at
+        // this assumed a RELATIVE dispatch would escape the block that
+        // stops an absolute one. Measured, it does not — Tab left the
+        // workspace on 4 with the overview still up. The block is on the
+        // switch, not on how the target is spelled.
+        //
+        // They are grid-order next/previous now rather than Hyprland's
+        // `r±1`, which is the honest translation: this surface IS the grid,
+        // and cycling by anything other than what is drawn would move the
+        // highlight somewhere the user did not point at.
+        case Qt.Key_Backtab:
+            event.accepted = root.pickSequentialWorkspace(-1);
+            return;
+        case Qt.Key_Tab:
+            event.accepted = root.pickSequentialWorkspace(
+                (event.modifiers & Qt.ShiftModifier) ? -1 : 1);
+            return;
+        default:
+            return;
+        }
+    }
 
     HyprlandDispatch { id: hyprDispatch }
 
@@ -20,8 +94,8 @@ Item {
 
     property bool showCondition: false
     property bool previewsEnabled: showCondition
-    property string textFontFamily: userConfig.textFontFamily
-    property string heroFontFamily: userConfig.heroFontFamily
+    property string textFontFamily: SystemFont.family
+    property string heroFontFamily: SystemFont.family
     property string wallpaperPath: userConfig.wallpaperPath
     property real windowCornerRadius: 15
     property real scale: 0.18
@@ -48,12 +122,12 @@ Item {
     readonly property real outerPadding: 14
     readonly property real largeWorkspaceRadius: 30
     readonly property real smallWorkspaceRadius: 16
-    readonly property color activeBorderColor: StyleTokens.workspaceActiveBorder
-    readonly property color cardColor: StyleTokens.overviewCard
-    readonly property color cardBorderColor: StyleTokens.overviewBorder
-    readonly property color workspaceColor: StyleTokens.workspaceCell
-    readonly property color workspaceHoverColor: "#ff25272c"
-    readonly property color workspaceBorderHoverColor: "#3dd9f6ff"
+    readonly property color activeBorderColor: IslandTheme.overviewActiveBorder
+    readonly property color cardColor: IslandTheme.overviewCard
+    readonly property color cardBorderColor: IslandTheme.overviewBorder
+    readonly property color workspaceColor: IslandTheme.overviewCell
+    readonly property color workspaceHoverColor: IslandTheme.overviewCellHover
+    readonly property color workspaceBorderHoverColor: IslandTheme.overviewCellBorderHover
     readonly property real workspaceImplicitWidth: {
         const res = monitorData && monitorData.reserved ? monitorData.reserved : [0,0,0,0]
         const sw = monitor ? monitor.width : (screen ? screen.width : 1920)
@@ -115,7 +189,50 @@ Item {
         const s = wsId>0?wsId:1
         return { x:(workspaceImplicitWidth+workspaceSpacing)*getWsColumn(s), y:(workspaceImplicitHeight+workspaceSpacing)*getWsRow(s) }
     }
-    function focusAdjacentWorkspace(rowDelta, columnDelta) {
+    // FORK: this replaces `focusAdjacentWorkspace`, which is DELETED rather
+    // than kept alongside.
+    //
+    // That function computed the neighbour correctly and then dispatched a
+    // workspace change while the overview was still on screen, which cannot
+    // work — and it reported success either way, because
+    // `dispatchExpression` returns true for "we sent it", not for "it
+    // happened". Measured rather than reasoned about: with the overview
+    // OPEN, even a bare external `hyprctl dispatch workspace 5` prints `ok`
+    // and nothing moves; with it CLOSED the identical command moves
+    // 4 -> 5 -> 4. The surface blocks the switch and the dispatch is
+    // discarded.
+    //
+    // It is deleted because a correct-looking helper that silently does
+    // nothing is precisely the failure this tree keeps paying for — the
+    // dead fade-outs, the mirrored swipe, the inert settings rows. Leaving
+    // it would leave the next reader a function that looks like the one to
+    // call.
+    //
+    // `closeAndFocusWorkspace` is the path that already works and is what
+    // clicking a tile has always used: set the pending id, close, and let
+    // deferredWorkspaceFocusTimer focus once the overview is down. Routing
+    // the keys through it makes one behaviour with two ways in, which is
+    // Phase 3's whole point.
+    //
+    // It means an arrow COMMITS rather than browses. That is not a
+    // compromise: the compositor will not let the workspace change
+    // underneath this surface, so there is no browse state to offer, and it
+    // is exactly what a click already does.
+    // Grid-order cycling for Tab / Shift-Tab. Wraps within the visible
+    // group rather than running off the end, because the group is what is
+    // on screen and Tab falling out of the drawn set would look like a
+    // dead key.
+    function pickSequentialWorkspace(step) {
+        const count = rows * columns
+        const currentCell = getWsRow(effectiveActiveWorkspaceId) * columns
+            + getWsColumn(effectiveActiveWorkspaceId)
+        const nextCell = ((currentCell + step) % count + count) % count
+        return closeAndFocusWorkspace(
+            workspaceGroup * workspacesShown
+            + getWsInCell(Math.floor(nextCell / columns), nextCell % columns))
+    }
+
+    function pickAdjacentWorkspace(rowDelta, columnDelta) {
         const currentRow = getWsRow(effectiveActiveWorkspaceId)
         const currentColumn = getWsColumn(effectiveActiveWorkspaceId)
         const targetRow = currentRow + rowDelta
@@ -123,9 +240,10 @@ Item {
         if (targetRow < 0 || targetRow >= rows || targetColumn < 0 || targetColumn >= columns)
             return false
 
-        const targetWorkspace = workspaceGroup * workspacesShown + getWsInCell(targetRow, targetColumn)
-        return hyprDispatch.focusWorkspace(targetWorkspace)
+        return closeAndFocusWorkspace(
+            workspaceGroup * workspacesShown + getWsInCell(targetRow, targetColumn))
     }
+
     function closeAndFocusWorkspace(workspaceId) {
         if (workspaceId < 1)
             return false
@@ -282,7 +400,24 @@ Item {
 
     // ── visual ───────────────────────────────────────────────
 
-    Behavior on opacity { NumberAnimation { duration: showCondition?180:120; easing.type: Easing.InOutQuad } }
+    // FORK: the shared choreography. See Motion.js.
+    //
+    // Missing the PauseAnimation every other panel's version of this block
+    // has — found by the `grep -L contentDelay` audit item 4 asks for. The
+    // overview grows out of the same morphing capsule every other state
+    // does (`targetRadius` reads `overviewCapsuleRadius` when
+    // `overviewVisible`, in DynamicIslandWindow), so it is exposed to the
+    // identical defect: content painting inside a shape still mid-resize.
+    Behavior on opacity {
+        SequentialAnimation {
+            PauseAnimation { duration: showCondition ? Motion.contentDelay() : 0 }
+            NumberAnimation {
+                duration: showCondition ? Motion.fadeInDuration() : Motion.fadeOutDuration()
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.fade()   // FORK: was Easing.InOutQuad
+            }
+        }
+    }
 
     Rectangle {
         id: overviewCard
@@ -296,8 +431,8 @@ Item {
 
         Rectangle {
             anchors.fill: parent; anchors.margins: 1
-            radius: parent.radius-1; color: StyleTokens.transparent
-            border.width: 1; border.color: StyleTokens.overviewInnerBorder
+            radius: parent.radius-1; color: "transparent"
+            border.width: 1; border.color: IslandTheme.overviewInnerBorder
         }
 
         Item {
@@ -340,12 +475,12 @@ Item {
                                 bottomLeftRadius: atLeft&&atBottom ? root.largeWorkspaceRadius : root.smallWorkspaceRadius
                                 bottomRightRadius: atRight&&atBottom ? root.largeWorkspaceRadius : root.smallWorkspaceRadius
                                 border.width: 1
-                                border.color: hoveredDrag ? root.workspaceBorderHoverColor : StyleTokens.workspaceCellBorder
+                                border.color: hoveredDrag ? root.workspaceBorderHoverColor : IslandTheme.overviewCellBorder
                                 clip: true
 
                                 ClippingRectangle {
                                     anchors.fill: parent; anchors.margins: 1
-                                    color: StyleTokens.transparent; antialiasing: true
+                                    color: "transparent"; antialiasing: true
                                     contentUnderBorder: true
                                     topLeftRadius: Math.max(wsCell.topLeftRadius-1,0)
                                     topRightRadius: Math.max(wsCell.topRightRadius-1,0)
@@ -362,7 +497,7 @@ Item {
                                     }
                                     Rectangle {
                                         anchors.fill: parent
-                                        color: hoveredDrag ? "#360d131a" : StyleTokens.workspaceOverlay
+                                        color: hoveredDrag ? IslandTheme.overviewOverlayHover : IslandTheme.overviewOverlay
                                     }
 
                                     Item {
@@ -393,6 +528,7 @@ Item {
                                                 positionOverride: ph; scale: root.scale
                                                 monitorData: srcMon||root.monitorData; widgetMonitor: root.monitorData
                                                 xOffset: 0; yOffset: 0; centerIcons: root.centerIcons
+                                                labelFontFamily: root.textFontFamily
                                                 visibilityOpacity: addr===root.draggingAddress||addr===root.settlingAddress ? 0 : 1
                                                 hovered: root.hoveredAddress===addr
                                                 pressed: root.pressedAddress===addr
@@ -491,6 +627,7 @@ Item {
                         scale: root.scale
                         monitorData: srcMon||root.monitorData; widgetMonitor: root.monitorData
                         xOffset: offX; yOffset: offY; centerIcons: root.centerIcons
+                        labelFontFamily: root.textFontFamily
                         draggingActive: Drag.active
                         visibilityOpacity: Drag.active||settling ? 1 : 0
                         pressed: drag.pressed; hovered: drag.containsMouse
@@ -627,7 +764,7 @@ Item {
                     x: (root.workspaceImplicitWidth+root.workspaceSpacing)*ci
                     y: (root.workspaceImplicitHeight+root.workspaceSpacing)*ri
                     width: root.workspaceImplicitWidth; height: root.workspaceImplicitHeight
-                    color: StyleTokens.transparent
+                    color: "transparent"
                     border.width: 2; border.color: root.activeBorderColor
                     topLeftRadius: ci===0&&ri===0?root.largeWorkspaceRadius:root.smallWorkspaceRadius
                     topRightRadius: ci===root.columns-1&&ri===0?root.largeWorkspaceRadius:root.smallWorkspaceRadius

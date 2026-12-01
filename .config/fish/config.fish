@@ -314,7 +314,15 @@ function letshypr --description 'Start the Wayland session (Hyprland) from a TTY
     # Electron apps (Telegram, Obsidian) need to be told, and silently
     # fall back to blurry XWayland rendering if they are not.
     set -x ELECTRON_OZONE_PLATFORM_HINT auto
-    Hyprland
+    # start-hyprland, NOT the bare `Hyprland` binary. Since 0.53 the raw
+    # binary skips the session bootstrap start-hyprland does (portals,
+    # screen-share, the Electron/XDG env plumbing this function used to
+    # hand-roll above) and prints "Hyprland was started without
+    # start-hyprland. This is strongly discouraged" on every login — seen
+    # live, top-right, the first thing on screen after `letshypr`. The
+    # env exports above stay: this is a bare TTY login with no display
+    # manager to set them, and start-hyprland does not set them either.
+    start-hyprland
 end
 
 ### END OF FUNCTIONS ###
@@ -720,8 +728,11 @@ alias mocp="bash -c mocp"
 ### RANDOM COLOR SCRIPT ###
 # Get this script from my GitLab: gitlab.com/dwt1/shell-color-scripts
 # Or install it from the Arch User Repository: shell-color-scripts
+# colorscript_fit (functions/colorscript_fit.fish) picks only scripts that
+# fit $COLUMNS, so wide art (e.g. rupees, 167 cols) doesn't wrap and glitch
+# in a non-maximized terminal.
 if status is-interactive
-    colorscript random
+    colorscript_fit
 end
 
 ### SETTING THE STARSHIP PROMPT ###
@@ -743,12 +754,6 @@ set -x XMODIFIERS '@im=fcitx'
 set -gx PNPM_HOME "$HOME/.local/share/pnpm"
 if not string match -q -- $PNPM_HOME $PATH
     set -gx PATH "$PNPM_HOME" $PATH
-end
-
-# fnm (nvm alter)
-# --use-on-cd auto-switches Node per .nvmrc when you cd into a project
-if type -q fnm
-    fnm env --use-on-cd --shell fish | source
 end
 
 # =============================================================================
@@ -815,12 +820,13 @@ end
 # FZF Configuration END
 # =============================================================================
 
-# pyenv
-set -gx PYENV_ROOT $HOME/.pyenv
-set -gx PATH $PYENV_ROOT/bin $PATH
-
-# Initialize pyenv
-status --is-interactive; and source (pyenv init -|psub)
+# mise — replaces fnm + pyenv (Node/Python/etc via one tool + one
+# .mise.toml/.tool-versions, instead of a separate manager per language).
+# --use-on-cd equivalent is mise's default behavior: it activates a
+# directory's pinned versions automatically on cd, no flag needed.
+if type -q mise
+    mise activate fish | source
+end
 
 #zoxide
 zoxide init fish | source
@@ -829,3 +835,5 @@ zoxide init fish | source
 if test -d $HOME/.cargo/bin
     set -gx PATH $HOME/.cargo/bin $PATH
 end
+
+fish_add_path $HOME/.npm-global/bin

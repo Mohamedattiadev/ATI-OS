@@ -46,6 +46,7 @@
   <ol>
     <li><a href="reference.html">Where everything lives</a></li>
     <li><a href="under-the-hood.html">How it works</a></li>
+    <li><a href="plugins.html">Writing a plugin</a></li>
   </ol>
 </nav>
 
@@ -371,7 +372,7 @@ the computer.</p>
 
 <p>To make the window bigger:</p>
 
-<pre><code>PHONE_SIZE=100 phone_screen</code></pre>
+<pre><code>PHONE_SIZE=100 ati-phone-screen</code></pre>
 
 <p>Default 92, meaning 92% of usable screen height. A phone held upright cannot go wider
 without being taller than your screen, so 100 is the ceiling.</p>
@@ -416,6 +417,32 @@ first.</p>
 <p><b>Transcribing nonsense?</b> Your microphone volume was probably reset to a distorting
 level. A background service fixes that, installed as part of a normal install. See
 <a href="troubleshooting.html#dictation">Troubleshooting</a>.</p>
+</div>
+
+<h2 id="skills">Skills &mdash; what to learn, and in what order</h2>
+
+<p>A badge list of subjects. Click one and a page opens with what the thing is, why a job
+asks for it, the order to learn it in, milestones written as things you can <em>do</em>
+rather than topics you have read, projects that force the lesson, and the mistakes everyone
+makes.</p>
+
+<pre><code>ati-docs skills</code></pre>
+
+<p>It is also the <b>Skills</b> row in <code>ati-docs</code>, and <b>Learn &rarr; Skills</b>
+in the menu. Five subjects to start: git, bash, linux, sql and docker.</p>
+
+<p class="screen">One skill is one markdown file in <code>~/.dotfiles/learn/</code>. To add
+your own, copy <code>_TEMPLATE.md</code>, give it a heading, and it appears &mdash; there is
+nothing to register. Deliberately no progress tracking, no percentages and no streaks:
+those turn a study list into a second thing to maintain, and maintaining it is what makes
+you stop opening it.</p>
+
+<div class="note">
+<p><b>The video timestamps are yours to fill in.</b> Each page names the videos worth
+watching but leaves the minute marks blank. A timestamp is a claim about a specific second
+of a specific video, and the only honest way to write one is to have watched it &mdash; a
+guessed one sends you to the wrong minute and you stop trusting the page. Add them as you
+go; that is also when you notice which parts were worth marking.</p>
 </div>
 
 <h2 id="notes">Notes and to-dos</h2>
@@ -520,7 +547,7 @@ gives you no way to boot it.</p>
 <tr><td><code>boot-splash preview</code></td><td>See the startup screen without restarting</td></tr>
 <tr><td><code>ati-update</code></td><td><b>Get the latest version of this desktop.</b> <a href="#update">More about it</a></td></tr>
 <tr><td><code>hintium --doctor</code></td><td>Check why the mouse-free clicking modes are not working</td></tr>
-<tr><td><code>qtile-keys</code></td><td>Print every keyboard shortcut</td></tr>
+<tr><td><code>ati-qtile-keys</code></td><td>Print every keyboard shortcut</td></tr>
 <tr><td><code>fc-cache -fv</code></td><td>Notice newly installed fonts</td></tr>
 <tr><td><code>qtile cmd-obj -o cmd -f reload_config</code></td><td>Reload settings without a full restart</td></tr>
 </tbody>

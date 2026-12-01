@@ -41,8 +41,14 @@ window {
     background-color: @background;
     location:         center;
     anchor:           center;
-    padding:          16px;
-    border-radius:    12px;
+    /* Matched to ati-menu's QML engine (Commons/Style.qml: cornerRadius
+     * 10px, matching Hyprland's own `rounding = 10` in hypr/looks.conf;
+     * panelPadding 18px) rather than kept at whatever this had before --
+     * asked for directly, "i want all rofi to be same style of qml". Every
+     * picker in the repo imports this file, so the match is repo-wide with
+     * no per-script theme deltas needed. */
+    padding:          18px;
+    border-radius:    10px;
     border:           1px;
     border-color:     @selected;
 }
@@ -51,7 +57,7 @@ mainbox {
     /* `message` has to be listed here or rofi silently DROPS every -mesg it
        is handed. It was styled forty lines further down but never packed,
        so the hint line under the prompt has never once been drawn --
-       rofi-kill's "Alt+k force / Ctrl+y yank PID", rofi_todo's shortcuts,
+       ati-kill's "Alt+k force / Ctrl+y yank PID", rofi_todo's shortcuts,
        rofi_docs' navigation: all written, all invisible. rofi only builds
        the widget when there is a message to put in it, so menus that pass
        no -mesg are unchanged and gain no empty box. */

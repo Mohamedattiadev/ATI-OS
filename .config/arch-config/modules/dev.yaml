@@ -15,8 +15,7 @@ packages:
   - btop
   - starship
   - zoxide
-  - fnm
-  - pyenv
+  - mise
   - rustup
   - code
   - silicon
@@ -28,3 +27,5 @@ packages:
   # - i386-elf-gcc
   - wine
   - winetricks
+  - dotnet-sdk
+  - dotnet-sdk-8.0

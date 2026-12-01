@@ -1,9 +1,18 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
-import IslandBackend
+// FORK: the shared ring lives in qml/common — see ProgressRing.qml.
+import "../common"
+// FORK: the shared motion system — one spring for geometry, one
+// critically damped curve for opacity. See qml/common/Motion.js.
+// FORK: the shared scale factor. This file used to import NEITHER Metrics
+// nor a chrome component and sized everything with literals; see the note on
+// the geometry block below for why that stopped being right.
+import "../common/Metrics.js" as Metrics
+import "../common/Motion.js" as Motion
 
 //
 // FORK — new file. The port of qtile's popups/DisplayPopup.py (28 bindings),
@@ -24,9 +33,9 @@ import IslandBackend
 //
 // KEYMAP — qtile's Display-Mode, key for key
 // ------------------------------------------
-//   j / k          move the cursor         (in arrange: nudge the output)
+//   Tab / ⇧Tab     next / previous SECTION  (arrange: pick which output moves)
+//   j / k          move the cursor          (in arrange: nudge the output)
 //   g / G          top / bottom
-//   Tab            pick the next output    (arrange: which one moves)
 //   Return         open the mode list · apply a mode · restore a layout
 //   BackSpace      back to the output list
 //   i / e / m      preset: internal only · external only · mirror
@@ -83,19 +92,95 @@ FocusScope {
     readonly property var alignments: ["start", "centre", "end"]
     property int alignIndex: 0
 
-    readonly property real horizontalPadding: 18
-    readonly property real headerHeight: 34
+    // ---- THIS PANEL NOW JOINS THE SCALE. IT DID NOT, AND SAID WHY. ----
+    //
+    // The note that used to be here was right for as long as it held: this
+    // file sized everything with literals and did not import Metrics at all,
+    // so mixing ONE scaled dimension into an unscaled panel would put that
+    // element out of step with the header around it. Internally consistent
+    // rather than a miss — and captured beside AudioPanel, which uses Metrics
+    // 35 times, the two were indistinguishable in type size, because
+    // FONT_SCALE is 1.0 and font(n) is the identity above 9.
+    //
+    // What changed is not the argument, it is the premise. Taking PanelChrome
+    // means the header, the tabs, the rules and the footer are Metrics-driven
+    // whether or not the body is, so "unscaled panel" stops being available:
+    // the choice is now between a panel that is scaled throughout and one with
+    // a scaled frame around an unscaled interior, which is the seam the
+    // original note existed to avoid.
+    //
+    // So every literal goes, not just the eight `font.pixelSize` ones —
+    // horizontalPadding 18, headerHeight 34, the 26 px ring, hintHeight 24.
+    // At SCALE 0.92 the panel shrinks about 8%. That is a visible change to a
+    // panel that looked correct, which is why it was asked about rather than
+    // swept in.
     readonly property int rowsVisible: 6
+
+    // ---- WHY THE PANEL SIZES ITSELF ----
+    //
+    // It used to be a flat Metrics.px(300) in DynamicIslandWindow's
+    // targetHeight switch, chosen for the worst case. On this machine the
+    // worst case is not the case: there is ONE output. Screenshotted, that
+    // gave an 830x270 surface with the list and the details column both
+    // ending 160 px from the top and the key-hint line pinned to the
+    // bottom — roughly 45% of the panel was black nothing, with a hint
+    // stranded on the far side of it. A void reads as "something failed to
+    // load", not as generosity.
+    //
+    // Sizing to content also makes the panel HONEST about how much there
+    // is, which for a display panel is the whole question you opened it to
+    // answer.
+    //
+    // rowHeight/rowSpacing/detailRowHeight are the delegates' own numbers,
+    // named here rather than repeated as literals, because a panel that
+    // computes its height from a different row height than it draws is a
+    // panel that clips its last row.
+    readonly property real rowHeight: Metrics.px(26)
+    readonly property real rowSpacing: 2
+    readonly property real listBodyHeight:
+        Math.max(0, root.currentItems.length) * (root.rowHeight + root.rowSpacing) - root.rowSpacing
+    // Read off the Column rather than recomputed from a row count: the
+    // details list is 7 rows here but the audio panel's equivalent is
+    // between 3 and 8 depending on the tab, and a height computed from a
+    // DIFFERENT row count than the one drawn is a panel that clips its own
+    // last line. Column.height is implicit from its children, so there is
+    // no loop — nothing in the Column depends on the panel's height.
+    readonly property real detailsBodyHeight: detailsColumn.height
+    // Floors at four rows so a single-output machine still gets a panel and
+    // not a strip, and ceilings at rowsVisible so a 30-mode list scrolls
+    // instead of growing past the screen — the ListView already clips.
+    readonly property real bodyHeight: Math.max(
+        4 * (root.rowHeight + root.rowSpacing),
+        Math.min(root.rowsVisible * (root.rowHeight + root.rowSpacing), root.listBodyHeight),
+        root.detailsBodyHeight)
+    // Metrics and not chrome.chromeHeight: this sizes the capsule the panel is
+    // drawn inside, so reading it off a child of that panel is a loop waiting
+    // for one more term. `+ tabsHeight` because this panel has tabs.
+    readonly property real preferredHeight:
+        Metrics.chromeTotal() + chrome.tabsHeight + root.bodyHeight
 
     focus: showCondition
     activeFocusOnTab: true
     anchors.fill: parent
     opacity: showCondition ? 1 : 0
 
+    // FORK: one choreography for every layer in the shell.
+    // Was `root.showCondition ? 220 : 120` on Easing.InOutQuad — one of
+    // eight hand-picked in-durations and six out-durations that agreed
+    // with neither each other nor the 400 ms the shape takes. See
+    // Motion.js, "CONTENT CHOREOGRAPHY", for the measurement.
     Behavior on opacity {
-        NumberAnimation {
-            duration: root.showCondition ? 220 : 120
-            easing.type: Easing.InOutQuad
+        SequentialAnimation {
+            // The delay is what keeps the content from being painted
+            // inside a capsule that is still the wrong size for it.
+            PauseAnimation { duration: root.showCondition ? Motion.contentDelay() : 0 }
+            NumberAnimation {
+                duration: root.showCondition ? Motion.fadeInDuration() : Motion.fadeOutDuration()
+                // Critically damped: opacity is clamped 0-1 and an
+                // overshooting fade reads as a cut. Motion.js says why.
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.fade()
+            }
         }
     }
 
@@ -317,11 +402,16 @@ FocusScope {
         root.selectedIndex = Math.max(0, Math.min(root.selectedIndex, Math.max(0, count - 1)));
     }
 
+    // Wraps. vim itself clamps at the ends, and clamping is right in a
+    // buffer — but these lists are two to five rows long, and on a
+    // two-output list "j" stopping dead at the second row reads as the key
+    // not working rather than as the cursor being at the bottom. G and gg
+    // are still there for the ends, so nothing is lost by wrapping.
     function move(step) {
         const count = root.currentItems.length;
         if (count === 0)
             return;
-        root.selectedIndex = Math.max(0, Math.min(count - 1, root.selectedIndex + step));
+        root.selectedIndex = ((root.selectedIndex + step) % count + count) % count;
         listView.positionViewAtIndex(root.selectedIndex, ListView.Contain);
     }
 
@@ -337,6 +427,44 @@ FocusScope {
         root.view = next;
         root.selectedIndex = 0;
         root.clampIndex();
+    }
+
+    // The four views, in the order the header prints them, so Tab walks the
+    // tabs left to right exactly as they are drawn. Entering `arrange` this
+    // way has to do what pressing `a` does — seed arrangePick from the
+    // cursor — or the outline lands on whichever output was picked last time
+    // and the first hjkl drags the wrong screen.
+    readonly property var tabs: ["outputs", "modes", "layouts", "arrange"]
+
+    function cycleView(step) {
+        const at = root.tabs.indexOf(root.view);
+        const from = at < 0 ? 0 : at;
+        const next = root.tabs[((from + step) % root.tabs.length + root.tabs.length) % root.tabs.length];
+        if (next === "arrange") {
+            // startArrange() refuses with one output and says so, which is
+            // the right answer — Tab must not silently skip a tab it is
+            // printing in the header.
+            root.startArrange();
+            return;
+        }
+        if (root.view === "arrange")
+            root.arrangePositions = ({});
+        // `modes` is the one view that describes a PARTICULAR output rather
+        // than standing beside the others, and modeOutput is set by Return on
+        // an output row. Arriving by Tab has to set it too, or the list is
+        // empty and the details column reads "no output selected" — which
+        // looks like the panel lost the monitor rather than like the view
+        // needing a subject.
+        if (next === "modes") {
+            const out = root.view === "outputs" ? root.selectedOutput()
+                                                : (root.outputs[0] || null);
+            if (out === null) {
+                root.setStatus("no outputs to show modes for", "idle");
+                return;
+            }
+            root.modeOutput = out.name;
+        }
+        root.setView(next);
     }
 
     function back() {
@@ -586,11 +714,23 @@ FocusScope {
         case Qt.Key_G:
             root.jump(shift ? "bottom" : "top");
             break;
+        // Tab is the "next thing" key, and it means the same thing here as
+        // it does in the audio panel: the next SECTION, not the next row.
+        // It used to be a second `j`, which made it the only key on the
+        // panel that did nothing you could not already do — and left the
+        // four views reachable only through four unrelated letters.
+        //
+        // In arrange view Tab still cycles which output you are dragging,
+        // because that is the only thing to step through there, and Shift+Tab
+        // leaves the view. The footer says so in both states.
         case Qt.Key_Tab:
             if (root.view === "arrange")
                 root.arrangePick = (root.arrangePick + 1) % Math.max(1, root.outputs.length);
             else
-                root.move(1);
+                root.cycleView(1);
+            break;
+        case Qt.Key_Backtab:
+            root.cycleView(-1);
             break;
         case Qt.Key_Return:
         case Qt.Key_Enter:
@@ -668,95 +808,156 @@ FocusScope {
         event.accepted = true;
     }
 
-    // --- chrome ------------------------------------------------------------
-    Text {
-        id: header
-        x: root.horizontalPadding
-        y: 10
-        text: "Display"
-        color: "white"
-        font.pixelSize: 15
-        font.family: root.heroFontFamily
-        font.weight: Font.DemiBold
-        font.letterSpacing: -0.2
+    // ---- CHROME, SHARED ---- see qml/common/PanelChrome.qml.
+    //
+    // The header was "Display" at pixelSize 15 in heroFontFamily with
+    // `color: IslandTheme.textPrimary`; it is the instrument register now. The literal white
+    // was not merely a style — on mono-light, the one palette of 21 whose
+    // surface lands on the light side, it is the wrong ink.
+    PanelChrome {
+        id: chrome
+        textFontFamily: root.textFontFamily
+
+        title: "display"
+
+        tabs: root.tabs
+        currentTab: root.view
+        onTabRequested: name => root.setView(name)
+
+        // The countdown takes the header's right-hand slot when armed, because
+        // a provisional change is the single most important thing on the panel
+        // — it is the only state with a deadline. So the status text moves over
+        // for the ring rather than under it.
+        statusRightInset: revertRing.visible
+            ? revertRing.width + Metrics.pad(8) : 0
+
+        status: root.revertSpecs !== null ? "y to keep, c to revert" : root.statusText
+        statusLevel: root.revertSpecs !== null ? "busy" : root.statusLevel
+
+        hints: root.view === "arrange"
+            ? [
+                { key: "hjkl", label: "move" },
+                { key: "Tab", label: "pick" },
+                { key: "⇧Tab", label: "leave" },
+                { key: "=", label: "align" },
+                { key: "Enter", label: "apply" },
+                { key: "BkSp", label: "cancel" }
+              ]
+            : [
+                { key: "Tab", label: "section" },
+                { key: "j/k", label: "move" },
+                { key: "Enter", label: "modes" },
+                { key: "i/e/m", label: "preset" },
+                { key: "h/l/u/d", label: "place" },
+                { key: "t", label: "rotate" },
+                { key: "f", label: "flip" },
+                { key: "o", label: "on-off" },
+                { key: "p", label: "scale" },
+                { key: "v", label: "layouts" },
+                { key: "s", label: "save" },
+                { key: "q", label: "close" }
+              ]
     }
 
-    Row {
-        anchors.left: header.right
-        anchors.leftMargin: 14
-        y: 12
-        spacing: 10
-
-        Repeater {
-            model: ["outputs", "modes", "layouts", "arrange"]
-            delegate: Text {
-                required property var modelData
-                text: modelData
-                color: root.view === modelData ? "white" : "#6a6a6a"
-                font.pixelSize: 11
-                font.family: root.textFontFamily
-                font.weight: root.view === modelData ? Font.DemiBold : Font.Normal
-            }
-        }
-    }
-
-    // The countdown takes the header's right-hand slot when armed, because a
-    // provisional change is the single most important thing on the panel —
-    // it is the only state with a deadline.
-    Text {
+    // FORK: the countdown draws the island's ring as well as saying the
+    // number.
+    //
+    // This is the second user of qml/common/ProgressRing.qml, and the reason
+    // it was worth extracting from OsdLayer at all. A deadline is exactly
+    // what that shape is for — it is the one state on this panel where the
+    // useful information is "how much time is left", and a number alone
+    // makes you read and subtract where an arc is a glance.
+    //
+    // showCore is off: OsdLayer's ring floats over the desktop and needs its
+    // own dark disc to sit on, this one is already over a dark panel and the
+    // disc would only fight the digit in the middle.
+    //
+    // The colour is the same amber the text uses, so the two read as one
+    // element rather than as a warning next to a decoration.
+    ProgressRing {
+        id: revertRing
+        visible: root.revertSpecs !== null
         anchors.right: parent.right
-        anchors.rightMargin: root.horizontalPadding
-        y: 12
-        text: root.revertSpecs !== null
-            ? "reverting in " + root.revertLeft + "s — y to keep, c to revert"
-            : root.statusText
-        color: root.revertSpecs !== null
-            ? "#ffcc66"
-            : (root.statusLevel === "error" ? "#ff6b6b"
-               : (root.statusLevel === "ok" ? "#9ad18a" : "#8a8a8a"))
-        font.pixelSize: 11
-        font.family: root.textFontFamily
-        elide: Text.ElideRight
-        width: Math.min(implicitWidth, root.width * 0.55)
-        horizontalAlignment: Text.AlignRight
+        anchors.rightMargin: chrome.padX
+        y: Metrics.pad(8)
+        // Metrics.px() now, for the reason the geometry block above gives:
+        // the header this ring sits in is PanelChrome's and is scaled, so a
+        // raw 26 here is the mixed-scale seam the old note was avoiding, just
+        // pointing the other way.
+        width: Metrics.px(26)
+        height: Metrics.px(26)
+        showCore: false
+        lineWidth: 2.5
+        fillColor: IslandTheme.accent
+        trackColor: IslandTheme.alpha(IslandTheme.accent, 0.2)
+        // Counts DOWN: full at the moment it is armed, empty at zero.
+        progress: root.confirmSeconds > 0
+            ? root.revertLeft / root.confirmSeconds
+            : 0
+
+        Text {
+            anchors.centerIn: parent
+            text: root.revertLeft
+            color: IslandTheme.accent
+            font.pixelSize: Metrics.TYPE.small
+            font.family: root.textFontFamily
+            font.weight: Font.DemiBold
+        }
     }
 
     ListView {
         id: listView
-        x: root.horizontalPadding
-        y: root.headerHeight + 4
-        width: parent.width * 0.56 - root.horizontalPadding
-        height: parent.height - root.headerHeight - 40
+        // FORK: P1-3. One shared indicator; see qml/common/IslandScrollBar.qml
+        // for why `active` does not gate on pointer interaction alone.
+        ScrollBar.vertical: IslandScrollBar { view: listView }
+        x: chrome.contentX
+        y: chrome.contentY
+        width: parent.width * 0.56 - chrome.padX
+        // Sized from the same numbers preferredHeight is built out of, so
+        // the list and the shape around it cannot disagree.
+        height: root.bodyHeight
         clip: true
         model: root.currentItems
         currentIndex: root.selectedIndex
+        // Unset default (-1/velocity-based) turns every currentIndex change
+        // into Qt's own slow follow-scroll, uncoordinated with anything
+        // this shell tunes. See ThemePickerLayer.qml's themeGrid for the
+        // frame-capture measurement that found it.
+        highlightMoveDuration: 0
         boundsBehavior: Flickable.StopAtBounds
-        spacing: 2
+        spacing: root.rowSpacing
 
-        delegate: Rectangle {
+        delegate: PanelRow {
             id: row
             required property int index
             required property var modelData
 
             width: listView.width
-            height: 26
-            radius: 7
-            color: row.index === root.selectedIndex ? "#22ffffff" : "transparent"
-            border.width: (root.view === "arrange" && row.index === root.arrangePick) ? 1 : 0
-            border.color: "#ffcc66"
+            height: root.rowHeight
+
+            // `active` is the ARRANGE PICK — the output you are currently
+            // dragging — which is the one thing on this list that is a fact
+            // about the system rather than about the cursor. It was drawn as a
+            // 1 px accent border, which is the weakest mark in the shell and
+            // is invisible next to a filled row; it is the accent wash now,
+            // the same one a connected network gets.
+            active: root.view === "arrange" && row.index === root.arrangePick
+            selected: row.index === root.selectedIndex
+
+            onCursorRequested: root.selectedIndex = row.index
+            onActivated: root.activate()
 
             Text {
                 anchors.left: parent.left
-                anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - 20
+                width: parent.width
                 elide: Text.ElideRight
                 color: {
                     if (root.view === "outputs" || root.view === "arrange")
-                        return row.modelData.enabled ? "white" : "#6a6a6a";
-                    return "white";
+                        return row.modelData.enabled ? IslandTheme.textPrimary : IslandTheme.textDisabled;
+                    return IslandTheme.textPrimary;
                 }
-                font.pixelSize: 12
+                font.pixelSize: Metrics.TYPE.reading
                 font.family: root.textFontFamily
                 text: {
                     if (root.view === "layouts")
@@ -777,6 +978,21 @@ FocusScope {
                     return label;
                 }
             }
+
+            // FORK: P1-3. This panel had ZERO MouseAreas — every other fork
+            // panel could at least be pointed at, and this one was keyboard
+            // only, with no cue that it was. The MouseArea is PanelRow's now
+            // and its two signals are wired at the top of this delegate, but
+            // the model is unchanged and is the shell's: HOVER MOVES THE
+            // CURSOR — one indicator driven by both the keyboard and the
+            // pointer, so the details column previews whatever you point at
+            // and `Enter` and a click mean the same thing on the same row.
+            //
+            // Click activates, which for the two destructive views — a mode
+            // change and a layout restore — is the same call `Enter` already
+            // made, and both already run behind the revert countdown that
+            // `revertRing` draws. Clicking cannot commit anything the panel
+            // does not already offer to undo.
         }
     }
 
@@ -784,10 +1000,11 @@ FocusScope {
     // change would do; this is where scale, transform and mirror live, and
     // they are precisely the fields with no visible cue anywhere else.
     Column {
+        id: detailsColumn
         x: parent.width * 0.58
-        y: root.headerHeight + 6
-        width: parent.width * 0.42 - root.horizontalPadding
-        spacing: 3
+        y: chrome.contentY + Metrics.pad(2)
+        width: parent.width * 0.42 - chrome.padX
+        spacing: Metrics.px(3)
 
         Repeater {
             model: {
@@ -806,38 +1023,25 @@ FocusScope {
             }
             delegate: Row {
                 required property var modelData
-                spacing: 8
+                spacing: Metrics.px(8)
                 Text {
                     text: modelData[0]
-                    color: "#6a6a6a"
-                    font.pixelSize: 11
+                    color: IslandTheme.textDisabled
+                    font.pixelSize: Metrics.TYPE.body
                     font.family: root.textFontFamily
-                    width: 62
+                    width: Metrics.px(62)
                 }
                 Text {
                     text: String(modelData[1] || "—")
-                    color: "#d0d0d0"
-                    font.pixelSize: 11
+                    color: IslandTheme.textPrimary
+                    font.pixelSize: Metrics.TYPE.body
                     font.family: root.textFontFamily
                     elide: Text.ElideRight
-                    width: 190
+                    width: Metrics.px(190)
                 }
             }
         }
     }
 
-    Text {
-        anchors.left: parent.left
-        anchors.leftMargin: root.horizontalPadding
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 10
-        width: parent.width - root.horizontalPadding * 2
-        elide: Text.ElideRight
-        color: "#6a6a6a"
-        font.pixelSize: 10
-        font.family: root.textFontFamily
-        text: root.view === "arrange"
-            ? "hjkl move · Tab pick · = align · Enter apply · BkSp cancel"
-            : "j/k move · Enter modes · i/e/m preset · h/l/u/d place · t rotate · f flip · o on-off · p scale · v layouts · s save · q close"
-    }
+    // The key-hint Text that used to close this file is `chrome.hints` now.
 }

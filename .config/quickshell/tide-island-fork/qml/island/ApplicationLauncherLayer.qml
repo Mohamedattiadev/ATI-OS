@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtCore
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import Quickshell.Widgets
@@ -9,6 +10,10 @@ import "../common/ApplicationSearch.js" as ApplicationSearch
 
 // FORK: one shared scale factor for every island surface.
 import "../common/Metrics.js" as Metrics
+// FORK: the shared motion system — one spring for geometry, one
+// critically damped curve for opacity. See qml/common/Motion.js.
+import "../common/Motion.js" as Motion
+import "../common"
 
 FocusScope {
     id: root
@@ -40,10 +45,23 @@ FocusScope {
     anchors.fill: parent
     opacity: showCondition ? 1 : 0
 
+    // FORK: one choreography for every layer in the shell.
+    // Was `root.showCondition ? 220 : 120` on Easing.InOutQuad — one of
+    // eight hand-picked in-durations and six out-durations that agreed
+    // with neither each other nor the 400 ms the shape takes. See
+    // Motion.js, "CONTENT CHOREOGRAPHY", for the measurement.
     Behavior on opacity {
-        NumberAnimation {
-            duration: root.showCondition ? 220 : 120
-            easing.type: Easing.InOutQuad
+        SequentialAnimation {
+            // The delay is what keeps the content from being painted
+            // inside a capsule that is still the wrong size for it.
+            PauseAnimation { duration: root.showCondition ? Motion.contentDelay() : 0 }
+            NumberAnimation {
+                duration: root.showCondition ? Motion.fadeInDuration() : Motion.fadeOutDuration()
+                // Critically damped: opacity is clamped 0-1 and an
+                // overshooting fade reads as a cut. Motion.js says why.
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.fade()
+            }
         }
     }
 
@@ -495,9 +513,9 @@ FocusScope {
                 width: Math.min(650, parent.width - 120)
                 height: parent.height
                 radius: Metrics.px(17)
-                color: searchInput.activeFocus ? "#17181c" : "#111216"
+                color: searchInput.activeFocus ? IslandTheme.inputFillFocused : IslandTheme.inputFill
                 border.width: 1
-                border.color: searchInput.activeFocus ? "#3d3f47" : "#292a30"
+                border.color: searchInput.activeFocus ? IslandTheme.inputBorderFocused : IslandTheme.inputBorder
 
                 Behavior on color { ColorAnimation { duration: 140 } }
                 Behavior on border.color { ColorAnimation { duration: 140 } }
@@ -507,7 +525,7 @@ FocusScope {
                     anchors.leftMargin: Metrics.pad(16)
                     anchors.verticalCenter: parent.verticalCenter
                     text: "\uf002"
-                    color: searchInput.activeFocus ? "#d1d1d6" : "#8e8e93"
+                    color: searchInput.activeFocus ? IslandTheme.textSecondary : IslandTheme.textMuted
                     font.family: root.iconFontFamily
                     font.pixelSize: Metrics.font(15)
                 }
@@ -519,9 +537,9 @@ FocusScope {
                     anchors.right: parent.right
                     anchors.rightMargin: root.query === "" ? 16 : 42
                     anchors.verticalCenter: parent.verticalCenter
-                    color: "#f5f5f7"
-                    selectionColor: "#0a84ff"
-                    selectedTextColor: "#ffffff"
+                    color: IslandTheme.textPrimary
+                    selectionColor: IslandTheme.accent
+                    selectedTextColor: IslandTheme.accentInk
                     font.family: root.textFontFamily
                     font.pixelSize: Metrics.font(15)
                     clip: true
@@ -534,11 +552,70 @@ FocusScope {
                         root.rebuildApplications();
                     }
 
+                    // ---- FORK: VIM MOTIONS, AND WHY THEY CARRY CTRL ----
+                    //
+                    // Reported as "I cannot use vim motions there", and the
+                    // reason is the field: this TextInput holds the keyboard
+                    // for the whole life of the panel, so a bare `j` is a
+                    // letter and always was. Measured before changing
+                    // anything — `wtype j` with the launcher open put a `j`
+                    // in the box and filtered the row down to five apps.
+                    //
+                    // PickerLayer solves the same conflict by letting bare
+                    // j/k move WHILE THE QUERY IS EMPTY, and that rule is
+                    // deliberately NOT copied here. Its own comment says why,
+                    // about this very panel: "the application launcher can
+                    // spend Left/Right on it because its own field takes the
+                    // letters." The launcher opens with the field cleared
+                    // every single time (onShowConditionChanged), so "empty"
+                    // is not a state you pass through — it is the state every
+                    // search starts in. Spending bare h/j/k/l there would
+                    // mean the first keystroke after opening is never a
+                    // letter, and gimp, htop, kitty and libreoffice all start
+                    // with one of the four.
+                    //
+                    // So the motions carry Ctrl and are therefore unambiguous
+                    // in BOTH states — they keep working after you have typed
+                    // half a name, which is the state this panel spends most
+                    // of its time in and the state PickerLayer's rule gives
+                    // up on.
+                    //
+                    //   Ctrl+l / Ctrl+j / Ctrl+n   next
+                    //   Ctrl+h / Ctrl+k / Ctrl+p   previous
+                    //
+                    // h/l and j/k both appear because the row is horizontal
+                    // and the shell is not: h/l is the axis actually on
+                    // screen (the same pairing WallpaperPickerLayer and
+                    // ThemePickerLayer use for their horizontal moves), while
+                    // j/k is what every list in this shell answers to and
+                    // what the existing Down/Up already do here. Ctrl+n/p are
+                    // PickerLayer's readline pair, kept identical so one hand
+                    // position works on both panels.
+                    //
+                    // The cost, stated because it is invisible: Qt's X11 key
+                    // bindings give a text field Ctrl+H as Backspace and
+                    // Ctrl+K as delete-to-end-of-line, and a Keys.onPressed
+                    // handler runs BEFORE the item, so accepting these takes
+                    // both away inside this field. PickerLayer already spends
+                    // Ctrl+H the same way (it pops a page), so this panel is
+                    // following the shell rather than setting a precedent.
                     Keys.onPressed: event => {
+                        const ctrl = (event.modifiers & Qt.ControlModifier) !== 0;
+
                         if (event.key === Qt.Key_Escape) {
                             root.closeRequested();
                             event.accepted = true;
                         } else if (root.launchFavoriteShortcut(event)) {
+                            event.accepted = true;
+                        } else if (ctrl && (event.key === Qt.Key_L
+                                || event.key === Qt.Key_J
+                                || event.key === Qt.Key_N)) {
+                            root.moveSelection(1);
+                            event.accepted = true;
+                        } else if (ctrl && (event.key === Qt.Key_H
+                                || event.key === Qt.Key_K
+                                || event.key === Qt.Key_P)) {
+                            root.moveSelection(-1);
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Right && text === "") {
                             root.moveSelection(1);
@@ -557,6 +634,22 @@ FocusScope {
                             event.accepted = true;
                         }
                     }
+
+                    // FORK: the panel had no placeholder of any kind, so an
+                    // empty field said nothing about what the keys are —
+                    // which is most of why the motions read as missing rather
+                    // than as unbound. Same sentence shape as PickerLayer's
+                    // and CheatsheetLayer's, so the three search fields in
+                    // this shell introduce themselves the same way.
+                    Text {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: parent.text === ""
+                        text: "type to search — Ctrl+h/j/k/l move, Enter launches, Esc closes"
+                        color: IslandTheme.textDisabled
+                        font.family: root.textFontFamily
+                        font.pixelSize: Metrics.font(13)
+                    }
                 }
 
                 Rectangle {
@@ -567,12 +660,12 @@ FocusScope {
                     width: Metrics.px(24)
                     height: Metrics.px(24)
                     radius: Metrics.px(12)
-                    color: clearSearchArea.containsMouse ? "#34353b" : "#24252a"
+                    color: clearSearchArea.containsMouse ? IslandTheme.surfaceRaisedHover : IslandTheme.surfaceRaised
 
                     Text {
                         anchors.centerIn: parent
                         text: "\uf00d"
-                        color: "#a5a6ac"
+                        color: IslandTheme.textSecondary
                         font.family: root.iconFontFamily
                         font.pixelSize: Metrics.font(10)
                     }
@@ -607,6 +700,13 @@ FocusScope {
             cellHeight: height
             flow: GridView.FlowTopToBottom
             clip: true
+
+            // FORK: P1-3. HORIZONTAL, not vertical — this grid flows
+            // TopToBottom with cellHeight bound to its own height, so it is
+            // one tall row that scrolls sideways, and a vertical bar here
+            // would be an indicator for an axis that never moves.
+            ScrollBar.horizontal: IslandScrollBar { view: appGrid }
+
             interactive: !root.favoriteDragActive
             boundsBehavior: Flickable.StopAtBounds
             flickDeceleration: 1800
@@ -641,7 +741,11 @@ FocusScope {
                         : (appDelegate.selected || appArea.containsMouse ? 1.035 : 1)
 
                     Behavior on scale {
-                        NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                        NumberAnimation {
+                            duration: 150
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.spring()   // FORK: was Easing.OutCubic
+                        }
                     }
 
                     transform: [
@@ -656,7 +760,8 @@ FocusScope {
                             Behavior on x {
                                 NumberAnimation {
                                     duration: 150
-                                    easing.type: Easing.OutCubic
+                                    easing.type: Easing.BezierSpline
+                                    easing.bezierCurve: Motion.spring()   // FORK: was Easing.OutCubic
                                 }
                             }
                         }
@@ -684,7 +789,7 @@ FocusScope {
                             z: 100
                             visible: appIcon.source.toString() === ""
                             text: String(appDelegate.entry.name).charAt(0).toLocaleUpperCase()
-                            color: "white"
+                            color: IslandTheme.textPrimary
                             font.family: root.textFontFamily
                             font.pixelSize: Metrics.font(24)
                             font.weight: Font.DemiBold
@@ -697,7 +802,7 @@ FocusScope {
                             anchors.leftMargin: Metrics.pad(-2)
                             visible: appDelegate.favoriteNumber > 0
                             text: appDelegate.favoriteNumber
-                            color: "#a5a6ac"
+                            color: IslandTheme.textSecondary
                             font.family: root.textFontFamily
                             font.pixelSize: Metrics.font(12)
                             font.weight: Font.DemiBold
@@ -710,7 +815,7 @@ FocusScope {
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: parent.width - 8
                         text: appDelegate.entry.name
-                        color: appDelegate.selected ? "#f5f5f7" : "#d0d1d5"
+                        color: appDelegate.selected ? IslandTheme.textPrimary : IslandTheme.textSecondary
                         horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
                         font.family: root.textFontFamily
@@ -788,8 +893,8 @@ FocusScope {
             Text {
                 anchors.centerIn: parent
                 visible: root.visibleApplicationCount === 0
-                text: root.query === "" ? "没有找到可启动的应用" : "没有找到“" + root.query + "”"
-                color: "#696b72"
+                text: root.query === "" ? "No launchable applications" : "No match for \u201c" + root.query + "\u201d"
+                color: IslandTheme.textDisabled
                 font.family: root.textFontFamily
                 font.pixelSize: Metrics.font(13)
             }

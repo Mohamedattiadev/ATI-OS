@@ -46,6 +46,7 @@
   <ol>
     <li><a href="reference.html">Where everything lives</a></li>
     <li><a href="under-the-hood.html">How it works</a></li>
+    <li><a href="plugins.html">Writing a plugin</a></li>
   </ol>
 </nav>
 
@@ -164,6 +165,24 @@ environment variables &mdash; put them wherever you keep yours:</p>
 
 <p>Rates are fetched at most once every six hours and cached in between, so the tooltip
 opens instantly and the machine is not asking the internet every time you pass the clock.</p>
+
+<h2 id="reminders">The calendar, and reminders</h2>
+
+<p>Clicking the clock opens a calendar. <b>Click any day and type a reminder for it</b>, then
+press Enter. A dot appears on that day, and the text comes back whenever you land on it
+again.</p>
+
+<p>Start the text with a time and it fires at that time:</p>
+
+<pre><code>09:30 dentist</code></pre>
+
+<p class="screen">Without a time it arrives at 09:00. The reminder is a real notification,
+not just a note in the calendar &mdash; it is handed to a background timer, so it still
+arrives if the calendar is closed, and it survives a reboot. If your computer was off when
+one was due, you get it the next time you log in, once, and only if it was due today.</p>
+
+<p>To clear one, open the day and delete the text. Empty means gone: no dot, no
+notification.</p>
 
 <h2 id="boxes">Hidden groups of icons</h2>
 
@@ -287,16 +306,16 @@ with the result? Two clicks, not a settings file:</p>
 <p>That opens a picker. Also in the logo menu under <b>Appearance &rarr; UI scale</b>. Or
 set it directly:</p>
 
-<pre><code>ui-scale --set 1.25    # pin a value; it survives re-detection
-ui-scale --auto        # go back to measuring automatically
-ui-scale --show        # what was detected, what is pinned, what is active</code></pre>
+<pre><code>ati-ui-scale --set 1.25    # pin a value; it survives re-detection
+ati-ui-scale --auto        # go back to measuring automatically
+ati-ui-scale --show        # what was detected, what is pinned, what is active</code></pre>
 
 <p>It re-measures at every login, so plugging in an external monitor adjusts by itself.</p>
 
 <div class="limit">
 <p><b>Nobody has looked at this on a real 4K screen.</b> The sizing has been checked
 mathematically and it is correct: at double size everything is exactly twice as big. That is a
-proof, not a photograph. If it looks wrong on yours, <code>ui-scale --set</code> is there.</p>
+proof, not a photograph. If it looks wrong on yours, <code>ati-ui-scale --set</code> is there.</p>
 </div>
 
 <footer class="page">

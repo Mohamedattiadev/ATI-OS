@@ -82,6 +82,40 @@ cluster on the rise and the overshoot peak rather than on the flat tail —
 max deviation from the true response 4.0e-4 versus 2.9e-3 for even
 spacing.
 
+**`springFor()` — the overshoot is a fraction of the TRAVEL, and the eye
+reads it against the shape it lands on.** Reported as "the island glitches up
+and down after closing the popup", and it is a property of the spring rather
+than a bug anywhere in the window. Measured on `mainCapsule.height` closing
+the control centre: 323 → 35 is 288 px of travel, 288 × 0.0154 is 4.4 px, and
+the capsule dips to **31** — an 11% squash of the 35 px notch — then takes
+~200 ms to come back. Invisible on every OPEN, where a panel is bigger than
+the trip to it; 11% of the notch on every CLOSE.
+
+The cap is `overshoot()` itself and not a tuned number: *the bounce may never
+be a larger fraction of the shape than it would be on a morph that travelled
+its own length*. `springFor(travel, dest)` inverts the step response for the
+zeta that delivers it — closed form, `zeta = k/sqrt(1+k²)` with
+`k = -ln(f)/π` — quantised to 0.02 so `curve()`'s memo holds at most 11
+splines. Every open comes out at the untouched 0.8; closes land at 0.82-0.90
+and never at 1.0.
+
+**The curve cannot be latched by the `Behavior`, and finding that out took
+three tries.** A `ScriptAction` at the head of the Behavior is too late — the
+easing is read when the animation JOB is created, before the ScriptAction
+runs — and the width Behavior fires first, where `targetHeight` still reads
+its OLD value because both are bindings on one `islandState` and reading a
+dependent the notifier has not reached yet does not force it. A live
+expression is worse: `easing.bezierCurve` re-evaluates every frame, so the
+value standing when the next job is created is the one from the END of the
+last animation, where the travel is zero. It has to be a plain property set
+from the handler that runs *before* the Behavior can fire —
+`onBaseTargetWidthChanged` for the width, `onTargetHeightChanged` for the
+height.
+
+One cap per DIMENSION, shared duration. The duration is what makes a morph
+read as one shape moving; the overshoot is judged against each dimension's
+own extent, which is the only thing the eye can compare it to.
+
 ### `DynamicIslandWindow.qml` — the notch form
 
 Upstream has one resting shape: a pill floating `islandTopMargin` below the
@@ -113,6 +147,24 @@ way round.
 The top corners use Qt 6.7+ `topLeftRadius` / `topRightRadius`; `radius`
 still drives the bottom pair, which the notch keeps.
 
+**`notchSkirtOutline`** is a second, fill-less `Shape` at z 6 tracing the
+flares' outer silhouette, so the panel border goes round the arch instead of
+stopping short of it. Reported as "at the very top, left and right, there is
+an arch, a radius — that ends up not having the border". Measured on an open
+control centre: the shape's left edge sweeps 481 → 492 over the top nine
+rows while the accent line stayed at 490 for every one of them. The straight
+border was correct for the CAPSULE and blind to the SKIRT, which is a
+sibling. `panelOutlineFrame` now sits inside a clip whose top margin is
+`notchSkirt.f`, so its verticals begin exactly where each fillet lands
+tangentially — and that margin is zero when the notch is off, leaving the
+four-sided floating form untouched.
+
+It is its own Shape at z 6 rather than a second `ShapePath` inside
+`notchSkirt` because the skirt is z 4 and `mainCapsule` is z 5: sharing the
+skirt's z puts the last stretch of each fillet under the capsule's fill,
+measured as a four-pixel hole in the line (accent present to y=8, absent
+y=9..12, resuming at y=13). An outline belongs above the fill.
+
 Scaling, per REQUIREMENTS.md's proportion rule: the flare is 14 px in the
 spec's 2560-wide measurements and is scaled by the island's own factor
 (96/150) to **9 px**. The 4 px overshoot is deliberately **not** scaled —
@@ -127,7 +179,7 @@ has a wallpaper picker and no theme picker at all. New layer, plus a
 `theme_picker` island state in `DynamicIslandWindow.qml` and a
 `tide toggleThemePicker` IPC entry in `shell.qml`.
 
-It owns no theming logic: it lists what `AtiScriptsV1/theme-apply` offers
+It owns no theming logic: it lists what `AtiScriptsV1/theme/theme-apply` offers
 and runs `theme-apply`. Swatches come from `hypr/scripts/theme-list.sh`,
 which parses `theme-apply`'s own `resolve_palette` table rather than
 carrying a copy — a second copy would drift silently, and a wrong swatch
@@ -157,6 +209,37 @@ player disappears.
 the lyrics row, which lives at `clampedProgress` 1. A second, smaller
 4-bar instance now sits on the clock's side of the crossfade, gated on a
 new `musicPlaying` flag, and the collapsed capsule widens to fit it.
+
+### `qml/island/KeyboardLayoutTracker.qml` (new file) — the language readout
+
+Requested: "the language TR, AR, EN, GE — when i switch in the islen, if not
+englsih show; if englsih do not show in the islend."
+
+A readout whose SILENCE is the feature. It takes the outer slot on the left
+of the resting capsule, so the order is `code · glyph · clock · digit · EQ`,
+and it is there only while the layout is not one of `silentKeys`. Switching
+to Arabic therefore shows up in the island as the readout *appearing* rather
+than as two letters changing somewhere nobody is looking, and the capsule
+widens by `restingLangAllowance` (26 px here) to make room.
+
+Ordering on the left is by volatility: the window-layout glyph changes on
+every `$mod Tab`, the keyboard layout changes when you start typing another
+language, so the rarer one takes the outer slot and the glyph beside the
+clock does not move when the code appears.
+
+The slot is FIXED at `px(22)`, like both of its neighbours, because the
+capsule sizes itself from the sum and a width taken from the code's own ink
+would morph the capsule on the switch from `AR` to `TR`. Measured rather than
+guessed: the four codes are 17.6, 16.9, 17.2 and 17.6 px at `font(13)` in the
+face fontconfig resolves for `Inter Medium`, and Qt draws them heavier than
+that at DemiBold.
+
+The tracker is a **second copy** of the topbar's layout logic and has to be —
+Quickshell's QML scanner refuses a module path outside the config folder, so
+the two trees cannot share a component. Event-driven off Hyprland's
+`activelayout` with the poll demoted to a 30 s re-sync, and gated on
+`HYPRLAND_INSTANCE_SIGNATURE` so it never loads under qtile, where there is
+no event socket and `hyprctl` answers nothing.
 
 ### `DynamicIslandWindow.qml` + `shell.qml` — arbitrary, persistent text
 
@@ -284,6 +367,391 @@ Two things in it are not style choices:
   (`~/.cache/hypr/wifi-qr.png`), so Qt's image cache is free to serve the
   PREVIOUS network's code after a reconnect: right size, right white card,
   wrong network, and nothing on screen to say so.
+
+### `qml/island/ModeKeysLayer.qml` (new file) — the chord heads-up display
+
+Reported as "when I open a mode — rofi, media — the island's UI is not
+good". It was a name in a capsule, `ROFI-MODE`, and nothing else.
+
+The name is the half qtile's bar answered and it genuinely matters: without
+it the compositor silently starts swallowing keys and there is no way to
+tell you are in a submap. But it is not the question you have while
+standing in a 26-key chord. qtile got away with it because its chords were
+one-shot and its cheatsheet was one keystroke away; Hyprland submaps are
+sticky, so you sit in them, and the cheatsheet here is itself behind a
+chord.
+
+New `mode_keys` island state, its own Loader, `tide showModeKeys` /
+`tide clearModeKeys`, driven by `hypr/scripts/submap-indicator.sh` off the
+same event socket it already watched. Rows come from `hyprctl binds` at the
+moment the submap is entered, via a new `cheatsheet.py --submap-json` —
+which reuses that file's single `describe()` so the panel and the printed
+sheet can never label a binding differently.
+
+**This layer takes NO keyboard focus, and that is the whole design.** Every
+other panel in this shell (theme picker, display, audio) takes an exclusive
+grab because each reads its own keys. This one must do the exact opposite:
+the keys belong to the compositor's submap, and a grab here would swallow
+the very keys the panel is drawn to advertise — it would appear and the
+mode would stop working. So it is deliberately absent from
+`WlrLayershell.keyboardFocus`, from `islandContainer`'s `focus:` list, and
+from the Overlay-layer list. It is in `blocksTransientSplit` only, so a
+volume OSD cannot replace it mid-chord.
+
+**The trap, and it cost the whole first implementation: Quickshell's IPC
+splits arguments on whitespace, and shell quoting does not survive it.**
+A ONE-parameter call gets the remainder joined back together, which is why
+`tide showText "hello world"` works and hides the problem completely. A
+TWO-parameter call does not: sending the rows as a JSON blob whose actions
+read "wifi panel" and "theme picker" arrived as **27 arguments instead of
+2** and was rejected with `Too many arguments provided`. Percent-encoding
+got past the argument count and still produced an empty grid.
+
+The fix is not a better encoding — it is not sending the data. The IPC
+carries only the mode name, which is one word and cannot have the problem,
+and the panel runs the backend itself. That is also what every other panel
+here already does (`ThemePickerLayer` runs `theme-list.sh`, `DisplayPanel`
+runs `display-ctl.py`), so it is one less thing that is special.
+
+Two smaller notes:
+
+- **Column count follows row count** — three columns above 12 rows, two
+  above 5, one below. `rofi` has 26 rows and `lang` has 4, and four rows in
+  three columns is one row of three plus a widow.
+- **The nine workspace binds every chord repeats are collapsed to one
+  `1-9` row.** They are true, and they were also nine of the twenty rows,
+  crowding out the keys that are specific to the mode.
+
+### Navigation: Tab means "next section", and the cursors wrap
+
+Four files, one complaint — "the vim motions don't work well and there
+should be a Tab to go to the next thing".
+
+**`DisplayPanel.qml`** had `Tab` bound to `move(1)`, i.e. a second `j`. It
+was the only key on the panel that did nothing another key already did,
+while the four views were reachable only through four unrelated letters.
+Tab now cycles the sections, which is what it already meant in
+`AudioPanel.qml` — the two panels were inconsistent with each other, and
+the audio one was right. Shift+Tab goes back. In arrange view Tab keeps
+cycling which output is being dragged, since that is the only thing to step
+through there.
+
+Entering `modes` by Tab has to set `modeOutput`, which until now was only
+ever set by pressing Return on an output row. Without that the list is
+empty and the details column says "no output selected" — which reads as the
+panel having lost the monitor rather than as the view needing a subject.
+
+**`move()` wraps in both panels.** vim clamps, and clamping is right in a
+buffer; these lists are two to five rows long, and `j` stopping dead at the
+second row of a two-output list reads as a dead key. `g`/`G` still go to
+the ends.
+
+**`ThemePickerLayer.qml`** answered only to arrow keys — the one panel in
+this shell that did not read hjkl. It is a grid, so `h`/`l` step one tile
+and `j`/`k` step one row (`columns` tiles), which is what the arrows
+already did. Verified live: from `gruvbox` (index 3), `l l j` landed on
+`kanagawa` (index 9), i.e. +1 +1 +4.
+
+**`WallpaperPickerLayer.qml`** gained `r` for a random wallpaper. With 362
+images in the library, `h`/`l` one thumbnail at a time is not a way to
+reach most of them. It moves the cursor and then applies, rather than
+applying blind, so the picker still shows you what you got; it re-rolls if
+the draw lands on the current index.
+
+## The motion pass — new file `qml/common/PanelLoader.qml`, 24 files touched
+
+The largest single patch in the fork and the one most likely to conflict on
+the next `pacman -Syu`, because it touches nearly every layer file.
+
+**New file.** `qml/common/PanelLoader.qml` — a Loader whose `active` lags
+its `live` by the fade-out duration. Upstream's `Loader { active: <the same
+boolean that drives showCondition> }` destroys the layer in the same
+event-loop turn that queues its fade-out, so **the out-fade in all thirteen
+panel layers had never executed**. Thirteen call sites in
+`DynamicIslandWindow.qml` changed from `Loader { active: X }` to
+`PanelLoader { live: X }`.
+
+**`Motion.js`** gained `fadeInDuration` / `fadeOutDuration` / `contentDelay`
+(one choreography replacing eight in-durations and six out-durations across
+20 layers) and `overshoot()` (published so containers can budget for the
+spring going past its target).
+
+**49 raw `easing.type: Easing.*` converted** to `Easing.BezierSpline` +
+`Motion.spring()` or `Motion.fade()`, classified by whether the property is
+a position or a clamped 0–1 quantity. 17 remain deliberately, listed at the
+bottom of `Motion.js`.
+
+**Three panels became content-sized** (`display_panel`, `audio_panel`,
+`theme_picker` in the `targetHeight` switch), each reading a
+`preferredHeight` off its layer. The theme picker's fixed height had been
+hiding six of 22 themes below the fold.
+
+`r` in the wallpaper picker no longer applies — see the section above,
+which is now out of date on that one point and correct on the rest.
+
+Two traps found the hard way and worth carrying forward:
+
+- Rewriting these blocks mechanically, watch for the **one-line**
+  `NumberAnimation { duration: 180; easing.type: ... }` form. A
+  line-oriented substitution deletes the whole animation and QML then
+  refuses `Behavior` with `Cannot assign to non-existent property "easing"`.
+- **Quickshell does not reload on `.js` changes**, only `.qml`. A new
+  function in `Motion.js` used from QML in the same breath throws
+  `TypeError: ... is not a function` and keeps throwing until some `.qml`
+  file is touched.
+
+### `qml/common/EwmhState.qml` + `bin/ewmh-state.py` (new files) — the island can see qtile
+
+Reported as "the island is not working correctly in qtile". Four separate
+faults, none of which logged anything, and one shared root: **under X11 the
+island had no compositor at all.**
+
+`CompositorBackend.compositor` returns **`"hyprland"` in a qtile session** —
+probed, not assumed. So every backend decision downstream was answered by a
+Hyprland that was not there:
+
+| symptom | mechanism |
+|---|---|
+| workspace digit frozen at `1` | `Hyprland.focusedMonitor` is null → `HyprlandWorkspaceTracker` never syncs → `CompositorWorkspaceTracker`'s **initial** `currentWorkspaceId: 1` is what stays on screen |
+| window strip permanently empty | built from `ToplevelManager`, the Wayland foreign-toplevel protocol, which reports nothing on X11 |
+| resting capsule hidden by windows | `aboveWindows: false` → `_NET_WM_STATE_BELOW`, i.e. under *every* window, not just fullscreen ones |
+| every keyboard panel ignored the keyboard | Quickshell sets `focusable` correctly, but the surface is a DOCK and qtile never focuses a dock |
+
+Measured, not inferred: a five-group sweep (qtile on 1, 2, 3, 5, 4) with the
+island drawing `1` in every frame.
+
+**The feed** is `bin/ewmh-state.py`: one long-lived, event-driven process
+reading the EWMH properties qtile already publishes on the root window.
+Chosen over the two alternatives — `qtile cmd-obj` is a whole Python
+interpreter per call (~150 ms, so polling it live burns a core), and qtile
+hooks pushing over IPC would need surgery on a 3000-line `config.py` and
+would only ever serve qtile. EWMH serves every X11 WM.
+
+**Three traps, each paid for:**
+
+- **Clients must be subscribed individually.** A window's title and desktop
+  change with no root property changing at all, so watching only the root
+  gives a strip whose titles are frozen at the moment each window opened.
+- **Coalesce, or a title animation becomes a render storm.** A terminal
+  running an agent animates a spinner glyph in its title; without the
+  120 ms settle window three group switches produced **17** frames, each
+  rebuilding every strip delegate. With it, 7 — and the rest are real.
+- **Do not read a sibling binding from a signal handler.** `workspaceId`
+  and `workspaceName` are both bindings on `desktopIndex`. Assigning
+  `desktopIndex` fires `workspaceIdChanged` *synchronously*, before QML has
+  re-evaluated the other binding, so a handler sees a fresh id beside a
+  stale name:
+
+  ```
+  X11WS| sync id=5 name=4 index=4      # switching to group 5
+  ```
+
+  The island therefore drew every workspace **one change late**, which looks
+  exactly like a laggy feed and is not — the feed frames were already
+  correct. Fixed with a single `frame()` signal emitted after all writes;
+  consumers must listen to that and never to the individual change signals.
+
+`workspaceId` is the EWMH index **plus one**, and that is load-bearing: the
+island uses `0` as its "no workspace known" sentinel, EWMH numbers desktops
+from `0`, so without the offset group "1" reads as "unknown" everywhere and
+`WindowRingStrip` takes its fail-open path and draws every window on the
+machine.
+
+### `IslandWindowX11.qml` — stacking, and taking the keyboard by force
+
+`aboveWindows` is now unconditionally `true`. The old
+`!islandRestingSurface` was reaching for Wayland's Top layer (covered by
+fullscreen, above everything else) but `false` does not mean "normal dock
+stacking" — xprop confirms it writes `_NET_WM_STATE_BELOW`, which put the
+resting capsule under every ordinary window. X11 offers above, below, or
+nothing, and "above" is the one that matches Top.
+
+`focusable` is necessary and **not sufficient**. The panel really does
+advertise `input focus: True`, and qtile still never focuses it, because it
+is a DOCK. Measured: with the launcher open, `xdotool type` landed in the
+terminal behind the island and Escape closed nothing. So
+`bin/x11-panel-focus.sh` takes focus with `XSetInputFocus`, which does not
+ask the window manager, and hands it back on close. It finds the window by
+the only thing that distinguishes it — the input hint *is* `focusable`, so
+the test and the intent are the same fact and cannot drift.
+
+No Wayland counterpart, deliberately: `WlrKeyboardFocus.Exclusive` is a real
+protocol grab that the compositor honours.
+
+### The two X11 readouts that were already built and had no source
+
+Both of these were reported as missing features. Neither was missing from the
+island — each was a **writer** that only ran under Hyprland.
+
+**The chord HUD.** `ModeKeysLayer.qml` takes its rows from
+`cheatsheet.py --submap-json <name>`, which read `hyprctl binds`. Under qtile
+that returns nothing, so entering a chord drew an empty panel. `cheatsheet.py`
+now asks qtile about its own chords on X11 (`submap_keys_from_qtile`) and
+shapes the answer identically, so the QML never learns there are two sources.
+qtile's chord names are passed through unchanged — there is no translation
+table to drift. Two things it needed: labels are composed in Python rather
+than inside the `qtile cmd-obj -f eval` expression, because half these keys
+carry no `desc` (Media-Mode's six are bare `lazy.function` calls, whose repr
+is not a label); and the 1-9 group binds collapse to one row, as the Hyprland
+path already collapses its workspace binds.
+
+**The layout glyph.** `LayoutState.qml` watches
+`$XDG_RUNTIME_DIR/hypr-layouts/current` and draws one of three glyphs. That
+file is written by `hypr/scripts/layout-cycle.sh`, which only runs under
+Hyprland, so under qtile the directory did not exist and the indicator
+correctly drew nothing forever. qtile now publishes `layout.name` there on
+`layout_change` / `setgroup` / startup. No name translation was needed:
+layout-cycle.sh took its vocabulary from qtile in the first place.
+
+Note the ordering trap this exposed: `FileView` cannot watch a path whose
+directory does not exist yet, so the island must be restarted once after the
+writer first appears. It is live from then on.
+
+### `KeyboardLayoutTracker.qml` — the same story a third time
+
+Also already built, also missing only a writer. The tracker learns the layout
+from Hyprland's device list; under qtile the authority is qtile itself, which
+sets the layout with `setxkbmap -layout <x>` and therefore knows it exactly.
+It now publishes to `$XDG_RUNTIME_DIR/hypr-layouts/keyboard` on every switch
+and once at startup, and the tracker reads that with a FileView on X11.
+
+Pushed, not polled, for the reason LayoutState gives: a push describes a
+change while a widget needs the VALUE, and the Hyprland fallback is a 30 s
+re-sync — a language indicator that takes half a minute to notice you changed
+alphabet is not worth drawing.
+
+Two traps worth carrying: the startup seed reads `setxkbmap -query` rather
+than assuming "us", or a session that starts on another layout is drawn wrong
+until the first switch; and it hooks BOTH `startup` and `startup_complete`,
+because measured, `startup_complete` does NOT fire on a plain
+`reload_config` — only `startup` does.
+
+Verified by writing the file directly (leaving the real keyboard alone):
+`ara` draws **AR**, `tr` draws **TR**, `us` draws nothing, which is the
+tracker's own English-says-nothing rule doing its job.
+
+### `DynamicIslandWindow.qml` — carry a file to the notch and the shelf comes out
+
+The EXACT trigger the shake gesture cannot be, added because the shake is a
+heuristic and kept running out of gates. `qdrop-shake.py` has five now, and
+its own header admits what none of them can do: Wayland gives a third party
+no view of `wl_data_device`, so nothing outside the compositor can ask "is a
+file in flight". Every gate there is a statement about the SHAPE of a pointer
+movement, and shapes collide — a border resize IS a shake, and that shipped
+as a bug.
+
+A `DropArea` is not a heuristic. The compositor only ever hands it a drag
+that really exists, carrying real MIME types, so "a file drag touched the top
+edge" has no false positives available to it.
+
+**It needs no new surface, which was the first plan.** The island's own window
+already claims the whole top edge: the mask `Region` has a `topGestureInput`
+entry that is `x: 0, width: root.width, height: baseExclusiveZone` whenever
+the island is resting. A second layer surface would have been stacked against
+that one for pointer focus and lost.
+
+180 ms dwell — long enough that crossing the strip is not a reveal, short
+enough that it never reads as waiting. It opens with `showQdrop(true)`, i.e.
+as a drag, because an exclusive keyboard grab CANCELS an in-flight Wayland
+drag.
+
+**The trap, and it cost a whole test run: the dwell means the panel is
+already open when the drop lands.** `Component.onCompleted` and
+`onShowConditionChanged` both fire ~400 ms too early, and Qt delivers the
+drop to `notchDropArea` anyway — an item holding a drag keeps it even once
+`enabled` goes false underneath it. So the URIs were written into a panel
+where neither handler could fire again and the file was stranded in a
+property nobody read: the shelf OPENED and `entries` stayed 0. Fixed by also
+draining on `onPendingUrlsChanged`, which is the same "watch the value, not
+the state that was already true" rule the focus grab beside it documents.
+
+Driven end to end on the live session with `scripts/test/dnd-peer.py` as the
+source and `uinput-shake.py to` as the drag:
+
+    real file drag -> the notch          shelf opens, entry lands
+    bare pointer   -> the top edge       nothing
+    button-1 drag with NO data           nothing
+
+### `qml/common/Clipboard.js` (new file) — copying, on both display servers
+
+Six call sites spelled a copy as `wl-copy`, which is right under Hyprland and
+INERT under qtile — it needs a Wayland display, exits non-zero without one,
+and `execDetached` has no exit code to report, so every copy in the X11
+session failed in perfect silence. The shelf's `y`, its copy-path action,
+both hosts' "opening a text entry copies it", and the calculator's result.
+
+One `.pragma library` with one function, and the branch is made by `sh` at
+the moment of copying rather than by `Quickshell.env` a turn earlier: a copy
+is a process either way, so the test is free where it is, and it is made in
+the environment the tool will actually run in. Split on `WAYLAND_DISPLAY`,
+per the RULES — `DISPLAY` is set under Hyprland too, so "is DISPLAY set"
+answers yes in both sessions.
+
+`xclip` on the X11 side, which is what qtile's own `qdrop.py` reaches for
+first, and both tools take a MIME type so the `text/uri-list` form survives —
+that is what makes a paste into a file manager arrive as FILES.
+
+### `qml/theme/ThemeTransitionWindow.qml` — the sweep captures under X11 too
+
+`grim` was the whole of the capture, and grim is Wayland-only, so under qtile
+every theme change took `beginReveal(false)` — the fail-closed path — and
+switched palette with no animation at all. The right failure, and still the
+wrong outcome.
+
+`maim` is the X11 counterpart. The two do not take the same arguments and the
+RULES already record why: **the three screenshot geometry formats do not
+agree**. grim selects an output BY NAME, which maim cannot do; the X11
+equivalent is the screen's absolute rectangle, which the window knows because
+`screen` is the ShellScreen it was created for — so a two-output session still
+freezes each desktop separately.
+
+### `bin/x11-panel-focus.sh` — and the focus has to STAY taken
+
+Reported as "in qtile ... not closing with q or esc". `XSetInputFocus` wins
+the argument with qtile once and does not win it twice: `BackendSurface.md`
+predicted the mechanism — "qtile's `follow_mouse_focus = True` can hand focus
+away mid-panel" — and the installed libqtile confirms it and settles the fix.
+
+```
+backend/x11/window.py:2050   handle_EnterNotify:
+    if self.qtile.config.follow_mouse_focus is True:
+        if self.group.current_window != self:
+            self.group.focus(self, False)
+```
+
+Two things fall out of reading it rather than guessing at it. The steal is on
+ENTER, not on motion — so it is the first move you make toward the file you
+were going to drag, not every twitch. And **the flag is read at event time
+from `qtile.config`**, so setting it live works. `grab` suspends it, `release`
+puts back what it found; not a config.py edit, because follow-mouse is wanted
+everywhere except inside the two seconds a modal island panel is up.
+
+**It has to be a single EXPRESSION, and that is not a style choice.**
+libqtile's `eval` is `try: return str(eval(code)) except SyntaxError: exec(code);
+return None` — so the obvious read-into-a-name, assign, name-the-name form
+takes the exec branch, where the write lands and the value is thrown away.
+The failure would have been ASYMMETRIC and would have shipped: suspending
+works and only the RESTORE breaks, so the first island panel of the session
+would have turned focus-follows-mouse off for good.
+
+### What is still Wayland-only, and why
+
+`WorkspaceOverviewLayer.qml` is built on `Hyprland.monitorFor(screen)` and
+`ToplevelManager`, both empty on X11 — it opens as a blank sheet. Porting it
+needs the EWMH feed plus per-workspace thumbnails. qtile's binding points at
+the workspaces PICKER instead, which answers the same question and works; a
+key that opens an empty panel is the failure this whole arrangement exists to
+prevent.
+
+`WorkspaceOverviewLayer` also keys every window on a Hyprland ADDRESS
+(`tlv.HyprlandToplevel.address`) and correlates that against
+`ToplevelManager`, so an X11 port is not "feed it different data" — it needs a
+shim object shape threaded through the hit-testing, the drag source and the
+drop target, plus `_NET_WM_DESKTOP` writes for drag-to-move and icon tiles
+standing in for previews. The blocker on doing it anyway is verification: this
+panel's core interaction is drag-and-drop, and drag cannot be checked from a
+screenshot. Shipping an unverifiable port of it into a working shell is how
+the shell stops being stable.
 
 ## Pre-existing upstream warning, not ours
 
