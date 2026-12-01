@@ -140,6 +140,10 @@ ok "enough room to unpack"
 
 # ---------------------------------------------------------------- 7
 step "Installing"
+qt_before=$(pacman -Q qt6-base 2>/dev/null)
+hypr_before=$(pacman -Q hyprland 2>/dev/null)
+held=$(pacman-conf IgnorePkg 2>/dev/null | wc -l)
+(( held > 0 )) && warn "$held packages held back (see /etc/pacman.d/hold.conf)"
 if sudo pacman -Su; then
   ok "system upgraded"
 else
@@ -152,6 +156,28 @@ else
 fi
 
 # ---------------------------------------------------------------- 8
+# AUR packages that compile against Qt (tide-island's IslandBackend) break on
+# every Qt minor bump: the bar crashes on the next login. Rebuild them now.
+aur=$(command -v paru || command -v yay)
+if [[ "$(pacman -Q qt6-base 2>/dev/null)" != "$qt_before" && -n "$aur" ]]; then
+  step "Qt changed ($qt_before -> $(pacman -Q qt6-base | cut -d' ' -f2)): rebuilding Qt-linked AUR packages"
+  qt_aur=()
+  for p in $(pacman -Qmq); do
+    pacman -Qi "$p" | grep -qE 'qt6-(base|declarative)|quickshell' && qt_aur+=("$p")
+  done
+  if (( ${#qt_aur[@]} )); then
+    "$aur" -S --rebuild --noconfirm "${qt_aur[@]}" && ok "rebuilt: ${qt_aur[*]}" \
+      || warn "rebuild failed for: ${qt_aur[*]} -- run: $aur -S --rebuild ${qt_aur[*]}"
+  fi
+fi
+
+# hyprpm plugins (hyprglass) are built for one Hyprland version and refuse
+# to load into another, silently.
+if [[ "$(pacman -Q hyprland 2>/dev/null)" != "$hypr_before" ]] && command -v hyprpm >/dev/null; then
+  step "Hyprland changed: rebuilding hyprpm plugins"
+  hyprpm update -n && ok "plugins rebuilt" || warn "hyprpm update failed -- run it after reboot"
+fi
+
 if command -v checkservices >/dev/null; then
   step "Services needing restart"
   sudo checkservices || true

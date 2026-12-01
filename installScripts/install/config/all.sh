@@ -142,6 +142,18 @@ step_pacman_guard() {
   fi
   run "sudo install -Dm644 $hook /etc/pacman.d/hooks/00-preflight.hook"
 
+  # Hold the whole Hyprland family together (system/etc/pacman.d/hold.conf).
+  # Holding only `hyprland` let its libraries move on and broke every -Syu.
+  install_system_file etc/pacman.d/hold.conf \
+    && run "grep -q '^Include = /etc/pacman.d/hold.conf' /etc/pacman.conf || sudo sed -i '/^\[options\]/a Include = /etc/pacman.d/hold.conf' /etc/pacman.conf"
+
+  # Mirrors refreshed weekly, package cache trimmed, old kernel modules
+  # kept until reboot. Each only if its package is installed.
+  local unit
+  for unit in reflector.timer paccache.timer linux-modules-cleanup.service; do
+    systemctl cat "$unit" &>/dev/null && run "sudo systemctl enable $unit"
+  done
+
   # Second guard, same shape and the same refusal rule: it will not let
   # Hyprland 0.57+ install while ~/.config/hypr is still hyprlang (.conf),
   # because 0.57 drops that parser and the session comes up in safe mode.

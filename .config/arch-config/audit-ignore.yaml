@@ -92,3 +92,11 @@ packages:
                      # generic build tool other AUR packages may still pull
                      # in, so removing it isn't as safe a call as the
                      # package it was actually installed for.
+
+  # --- installed by hand on this machine (Nov 25-30), not part of the desktop ---
+  - r                # R and its build deps; move to dev.yaml if every
+  - gcc-fortran      # machine should have them
+  - tk
+  - potrace
+  - openfortivpn     # a FortiGate VPN client, for one network
+  - openresolv
