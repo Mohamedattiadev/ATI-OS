@@ -27,8 +27,9 @@ function colorscript_fit --description 'Run a random color-script (stock + custo
         set rebuild 1
     else
         set -l cache_mtime (stat -c %Y $cache_file)
-        for s in $scripts
-            if test (stat -c %Y $s) -gt $cache_mtime
+        # One stat for all scripts — a fork per script cost ~230ms per shell.
+        for m in (stat -c %Y $scripts)
+            if test $m -gt $cache_mtime
                 set rebuild 1
                 break
             end
