@@ -1,12 +1,8 @@
 [Unit]
 Description=Voxtype push-to-talk voice-to-text daemon
 Documentation=https://voxtype.io
-# Not graphical-session.target: raw Hyprland (no uwsm) never activates it,
-# so this unit silently never started -- same reason wayscriber.service
-# doesn't either. default.target is the one Hyprland's session actually
-# reaches; see fix-mic-gain.service for the same pattern working already.
-PartOf=default.target
-After=default.target
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service pipewire-pulse.service
 
 [Service]
 Type=simple
@@ -14,8 +10,5 @@ ExecStart=/usr/bin/voxtype daemon
 Restart=on-failure
 RestartSec=5
 
-# Ensure we have access to the display
-Environment=XDG_RUNTIME_DIR=%t
-
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
