@@ -22,6 +22,32 @@ done
 [[ $history_index =~ ^[0-9]+$ ]] || exit 1
 [[ -r $history_path ]] || exit 1
 
+# Open a window floating, centred, and sized to the focused monitor --
+# the same shape ati-rofi-common.sh's run_in_terminal uses, and for the
+# same reason: a static `windowrule = size <percent>` is silently inert
+# in Hyprland (hypr/rules.conf spells this out), so the size has to ride
+# in on an inline `dispatch exec` rule as PIXELS. `clip-view` already
+# carries a `float true` windowrule; this is the size + centre it never
+# had. Off Hyprland (or with no hyprctl) it just execs the command and
+# lets whatever static rules exist place it.
+float_center_exec() {  # float_center_exec <cmd> <args...>
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v hyprctl >/dev/null 2>&1; then
+    local mw mh w h cmd a
+    read -r mw mh < <(hyprctl monitors -j 2>/dev/null \
+      | jq -r '.[] | select(.focused) | "\(.width) \(.height)"' 2>/dev/null)
+    [[ -n $mw && -n $mh ]] || { mw=1366; mh=768; }
+    w=$(( mw * 70 / 100 )); h=$(( mh * 75 / 100 ))
+    (( w < 720 )) && w=720
+    (( h < 420 )) && h=420
+    (( w > mw )) && w=$mw
+    (( h > mh )) && h=$mh
+    cmd=""
+    for a in "$@"; do cmd+=" $(printf '%q' "$a")"; done
+    exec hyprctl dispatch exec "[float; size $w $h; center 1]$cmd"
+  fi
+  exec "$@"
+}
+
 entry_type=$(jq -er --argjson index "$history_index" '.[$index].type' "$history_path") || exit 1
 
 open_image() {
@@ -49,7 +75,9 @@ open_text() {
   local open_file
   open_file=$(mktemp --tmpdir="$open_dir" clipboard.XXXXXX.txt) || exit 1
   printf '%s' "$text" >"$open_file"
-  exec alacritty -e nvim "$open_file"
+  # --class clip-view is what the float/centre windowrules key on (same
+  # class ati-copyq-rofi launches its own viewer with).
+  float_center_exec alacritty --class clip-view --title clip-view -e nvim "$open_file"
 }
 
 case "$entry_type" in

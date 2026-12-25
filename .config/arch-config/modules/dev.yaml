@@ -29,3 +29,4 @@ packages:
   - winetricks
   - dotnet-sdk
   - dotnet-sdk-8.0
+  - antigravity-cli # Google agent CLI (AUR)

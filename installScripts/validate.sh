@@ -385,6 +385,8 @@ _font_sources() {
     _font_scan "$f" '.*font_family="([^"]+)".*'
   done < <(git ls-files '.config/qtile/*.py' '.config/qtile/**/*.py' 2>/dev/null)
   for k in font_family bold_font italic_font bold_italic_font; do
+    # `auto` is kitty's own keyword (derive the face from font_family), not a family.
+    grep -qsE "^${k}[[:space:]]+auto[[:space:]]*$" .config/kitty/kitty.conf && continue
     _font_scan .config/kitty/kitty.conf "^${k}[[:space:]]+(.+)$"
   done
   while IFS= read -r f; do

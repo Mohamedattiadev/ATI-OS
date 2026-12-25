@@ -43,15 +43,32 @@ select_selection_tool = []
 toggle_light_mode = ["F6", "V"]
 # Requested: "s should take screenshot for the things I wrote... not just
 # the fullscreen without the text" — the whole screen INCLUDING the drawn
-# ink, not a bare desktop capture. `capture_file_full` is wayscriber's own
-# real action for exactly that (config.example.toml — the app's built-in
-# "save the whole screen as PNG" capture, saved to [capture].save_directory,
-# ~/Pictures/Wayscriber by default): it captures what is actually on
-# screen, overlay included, which is the entire point of an annotate tool's
-# own capture feature. `S` was unbound as a bare letter by default (every
-# quick-color letter — R G B Y O P W K — is already taken; S was not one
-# of them). Kept Ctrl+S too rather than replacing it.
-capture_file_full = ["Ctrl+S", "S"]
+# ink, not a bare desktop capture. Then: "I want the 's' for screenshot
+# also be copied auto to my clipboard".
+#
+# wayscriber has NO single action that saves a screen capture to a file
+# AND the clipboard in one keypress — only the canvas-export action has an
+# `_and_file` variant; the three screen-capture destinations
+# (capture_full_screen / capture_clipboard_full / capture_file_full) are
+# one-or-the-other. So `S` now runs `capture_full_screen`, the variant the
+# README marks as "respects `capture.copy_to_clipboard`" — with that set
+# true in [capture] below, an `S` press goes straight to the clipboard.
+# Trade-off, accepted by the user: an `S` press writes NO PNG to
+# [capture].save_directory (~/Pictures/Wayscriber). The file-only path is
+# still on `Ctrl+S` (capture_file_full), clipboard-only stays on `Ctrl+C`
+# (capture_clipboard_full, wayscriber default). It still captures what is
+# actually on screen, overlay/ink included.
+#
+# `S` was unbound as a bare letter by default (every quick-color letter —
+# R G B Y O P W K — is already taken; S was not one of them).
+capture_full_screen = ["Ctrl+Alt+F", "S"]
+capture_file_full = ["Ctrl+S"]
+
+[capture]
+# What makes the `S` binding (capture_full_screen, above) land on the
+# clipboard instead of a file. `true` is also wayscriber's packaged
+# default; pinned here so the `S` behaviour doesn't silently ride on that.
+copy_to_clipboard = true
 
 [ui]
 # Requested: "I want to open this circle of tools with click right" — the

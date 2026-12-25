@@ -636,6 +636,53 @@ ShellRoot {
         recCheckProc.running = true;
     }
 
+    // ---- THE CLOCK'S TOOLTIP IS TWO SCRIPTS, NOT A LABEL ----
+    //
+    // Ported from shell.qml. "i want when i hover on the clock the tooltip
+    // shows the usb and euro and pray time like the other bars" — the
+    // island (tide-island-fork) and shell.qml both replace the clock's
+    // static tooltip with qtile's `_clock_tooltip_text` provider:
+    // `prayer_next.sh` for the next prayer + countdown, `fx_rates.sh` for
+    // USD and EUR in TL and EGP, joined by a blank line. This bar only had
+    // the static "Clock · click → clock_popup" string.
+    //
+    // FETCHED ON HOVER, not polled: the prayer block counts down in
+    // minutes, so polling would run two subprocesses a minute forever for
+    // a string nobody is looking at. onEntered fires the fetch and the
+    // tooltip is drawn 450 ms later — both scripts read a cache and answer
+    // in ~40 ms warm, so the live `clockTooltip` binding has the real text
+    // by the time the popup appears.
+    //
+    // Either half coming back empty (dead network, cold cache) drops its
+    // own block rather than blanking the tooltip; if both fail the
+    // fallback is qtile's old static string.
+    readonly property string clockTooltipFallback: "Next prayer · USD/EUR rates"
+    property string clockTooltip: demo.clockTooltipFallback
+    property double clockTooltipFetchedAt: 0
+    function refreshClockTooltip() {
+        const now = Date.now();
+        if (clockTooltipProcess.running || now - demo.clockTooltipFetchedAt < 5000)
+            return;
+        demo.clockTooltipFetchedAt = now;
+        clockTooltipProcess.running = true;
+    }
+    Process {
+        id: clockTooltipProcess
+        command: ["sh", "-c",
+            "p=\"$($HOME/.config/qtile/scripts/prayer_next.sh 2>/dev/null)\"; " +
+            "f=\"$($HOME/.config/qtile/scripts/fx_rates.sh 2>/dev/null)\"; " +
+            // printf, not echo: the blank line between the blocks only
+            // belongs there when BOTH blocks exist.
+            "if [ -n \"$p\" ] && [ -n \"$f\" ]; then printf '%s\\n\\n%s' \"$p\" \"$f\"; " +
+            "else printf '%s%s' \"$p\" \"$f\"; fi"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const out = text.trim();
+                demo.clockTooltip = out !== "" ? out : demo.clockTooltipFallback;
+            }
+        }
+    }
+
     // ---- RECORDING — "a red circle on/off till i finish the recording,
     // in the workspace part". ati-record (AtiScriptsV1/capture/ati-record) writes
     // $XDG_RUNTIME_DIR/recordingpid when a recording starts and removes it
@@ -1580,9 +1627,17 @@ ShellRoot {
                 id: barTooltip
                 property var current: null
                 property string currentText: ""
-                function enter(item, text) {
+                // Set by the clock alone: its tooltip is live DATA
+                // (`demo.clockTooltip`, filled ~40 ms after enter), so the
+                // Tooltip reads that property instead of the snapshot
+                // latched in `currentText`. A forward id reference to the
+                // clock Label from the Tooltip binding does not resolve in
+                // this engine, so the clock flags itself here instead.
+                property bool currentDynamic: false
+                function enter(item, text, dynamic) {
                     barTooltip.current = item;
                     barTooltip.currentText = text;
+                    barTooltip.currentDynamic = dynamic === true;
                     tooltipDelay.restart();
                 }
                 function exit(item) {
@@ -1595,7 +1650,14 @@ ShellRoot {
             Timer { id: tooltipDelay; interval: 450; repeat: false }
             Tooltip {
                 target: tooltipDelay.running ? null : barTooltip.current
-                text: barTooltip.current ? barTooltip.currentText : ""
+                // The clock is the one chip whose tooltip is DATA, not a
+                // label: barTooltip latches `currentText` at enter(), but
+                // the prayer/FX text only lands ~40 ms later, so when the
+                // clock is the source read the live `demo.clockTooltip`.
+                // Every other chip keeps the snapshot.
+                text: barTooltip.currentDynamic
+                    ? demo.clockTooltip
+                    : (barTooltip.current ? barTooltip.currentText : "")
                 belowTarget: demo.position === "top"
             }
 
@@ -3098,7 +3160,14 @@ ShellRoot {
                             anchors.fill: parent
                             anchors.margins: -Metrics.s(4)
                             hoverEnabled: true
-                            onEntered: barTooltip.enter(parent, "Clock · click → clock_popup")
+                            // Third arg flags this tooltip as dynamic — the
+                            // Tooltip then shows the live `demo.clockTooltip`
+                            // (next prayer + USD/EUR), which the fetch kicked
+                            // off here fills ~40 ms later.
+                            onEntered: {
+                                barTooltip.enter(parent, demo.clockTooltip, true);
+                                demo.refreshClockTooltip();
+                            }
                             onExited: barTooltip.exit(parent)
                             onClicked: Quickshell.execDetached(["clock_popup"])
                         }

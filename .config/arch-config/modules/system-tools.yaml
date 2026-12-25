@@ -152,3 +152,4 @@ packages:
   - dbus-broker
   - libnotify              # notify-send (qupdate background completion notifications)
   - gammastep              # nightlight widget (w_nightlight) -- invisible without it
+  - gnome-keyring   # secret store; qtkeychain-qt6 needs it

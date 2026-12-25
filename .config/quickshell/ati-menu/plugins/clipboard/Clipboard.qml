@@ -21,8 +21,17 @@
 // look into something closer to this shell's OTHER popups. Reverted back
 // to upstream's actual file (basecamp/omarchy, shell/plugins/clipboard/
 // Clipboard.qml) line for line, style-wise -- checked directly against a
-// real clone, not approximated from memory. Only the two deltas in the
-// paragraph above remain.
+// real clone, not approximated from memory.
+//
+// THEN re-styled again, on request ("the ui is too simple, need some
+// upgrades") and with that Omarchy-parity history put in front of the
+// ask first. This is now DELIBERATELY the shell's-other-popups look, not
+// a drift to be reverted: a bold "Clipboard" title + stored-entry count,
+// a bordered search box (display only -- keyCatcher still owns every
+// keystroke), a PanelSectionHeader over the preview, keycap-chip footer
+// hints, and the divider bumped from 0.35 to 0.45. Match target was
+// Todo.qml / Menu.qml in this same plugin tree, not upstream. The data
+// model, capture pipeline and keyboard contract are all still untouched.
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -58,6 +67,12 @@ Item {
   readonly property string fontFamily: Style.font.menuFamily
   readonly property int contentMargin: Style.spacing.panelPadding
   readonly property int headerHeight: Math.max(Style.space(34), Style.font.title + Style.spacing.controlPaddingY * 2)
+  readonly property int titleRowHeight: Style.font.heading + Style.spacing.md
+  readonly property int searchFieldHeight: root.headerHeight
+  readonly property int footerRowHeight: root.footerCapFontSize + Style.spacing.md * 2
+  // One notch under the caption token -- the footer hint chips are a
+  // background affordance, not a control to read at a glance.
+  readonly property int footerCapFontSize: Math.max(1, Style.font.caption - 1)
   readonly property int contentSpacing: Style.spacing.md
   readonly property int cardWidth: Math.min(Style.space(875), panel.width - Style.gapsOut * 2)
   readonly property int cardHeight: Math.min(Style.space(600), panel.height - Style.gapsOut * 2)
@@ -448,19 +463,60 @@ Item {
         anchors.leftMargin: card.contentLeftInset
         spacing: root.contentSpacing
 
+        // ---- title + count ----
+        Item {
+          width: parent.width
+          height: root.titleRowHeight
+
+          Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Clipboard"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.heading
+            font.bold: true
+          }
+
+          // Bare count while unfiltered (how many entries are stored),
+          // "shown / total" once a filter narrows the list. displayModel
+          // is capped at 50 rows by displayRows(); history.length is the
+          // real total, so that is what the plain number reports.
+          Text {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.filterText
+              ? displayModel.count + " / " + root.history.length
+              : root.history.length + ""
+            color: Qt.darker(root.foreground, 1.4)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+        }
+
+        // ---- search field ----
+        // The typing path is unchanged: keyCatcher below still owns every
+        // keystroke. This box is only the visible affordance for it,
+        // borrowing the kit's own idle/focus fill + border tokens so it
+        // reads as the same input control TextField draws elsewhere.
         Rectangle {
           width: parent.width
-          height: root.headerHeight
+          height: root.searchFieldHeight
           radius: root.cornerRadius
-          color: "transparent"
+          color: Style.normalFill
+          border.width: Math.max(1, Style.normalBorderWidth)
+          border.color: root.filterText ? Style.focusBorderColor : Style.normalBorderColor
 
           Text {
             anchors.left: parent.left
             anchors.right: parent.right
+            anchors.leftMargin: root.contentMargin
+            anchors.rightMargin: root.contentMargin
             anchors.verticalCenter: parent.verticalCenter
             text: root.filterText || "Search clipboard…"
             color: root.foreground
-            opacity: root.filterText ? 1 : 0.58
+            opacity: root.filterText ? 1 : 0.5
             font.family: root.fontFamily
             font.pixelSize: Style.font.heading
             elide: Text.ElideRight
@@ -469,7 +525,8 @@ Item {
 
         Item {
           width: parent.width
-          height: parent.height - root.headerHeight - root.contentSpacing
+          height: parent.height - root.titleRowHeight - root.searchFieldHeight
+                  - root.footerRowHeight - root.contentSpacing * 3
 
           Row {
             anchors.fill: parent
@@ -579,7 +636,32 @@ Item {
                 // 0.75 version LOOKED right in one crop and was
                 // objectively absent (scanned full-width, zero non-black
                 // pixels at the divider's x) in every other.
-                color: Util.alpha(root.foreground, 0.35)
+                //
+                // Bumped 0.35 -> 0.45 for the re-styling pass ("strengthened
+                // divider") -- same foreground-not-border colour the comment
+                // above settled on, just a touch more present.
+                color: Util.alpha(root.foreground, 0.45)
+              }
+
+              // ---- section label ----
+              // Small-caps caption introducing the pane, the same
+              // PanelSectionHeader the network / bluetooth / audio panels
+              // use above their own lists. Reflects the selected entry's
+              // kind so an image or file preview is not just captioned
+              // "PREVIEW" over a thumbnail.
+              PanelSectionHeader {
+                id: previewSectionLabel
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: root.contentMargin
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                text: previewPane.activeEntry
+                  ? (previewPane.activeEntry.entryType === "image" ? "IMAGE"
+                     : previewPane.activeEntry.entryType === "file" ? "FILE"
+                     : "PREVIEW")
+                  : "PREVIEW"
               }
 
               // ATI-OS fix (predates this session's styling pass, kept):
@@ -593,7 +675,8 @@ Item {
               // clip: true as a second line of defense.
               Text {
                 id: previewHeader
-                anchors.top: parent.top
+                anchors.top: previewSectionLabel.bottom
+                anchors.topMargin: Style.spacing.xxs
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.leftMargin: root.contentMargin
@@ -615,16 +698,40 @@ Item {
                 anchors.leftMargin: root.contentMargin
                 clip: true
 
-                Text {
+                // Long text entries used to just clip at previewBody's
+                // bottom edge with no way to reach the rest. Wrapped in a
+                // Flickable so the content scrolls while previewBody's own
+                // box stays exactly the same fixed size -- same plain,
+                // scrollbar-less Flickable the left result list and
+                // Todo.qml's preview pane already use. contentY snaps back
+                // to the top whenever the shown entry changes (selection
+                // move or a filter rebuild) so nothing ever opens
+                // mid-scroll.
+                Flickable {
+                  id: previewFlick
                   visible: previewPane.activeEntry && !previewPane.activeEntry.previewImage
                   anchors.fill: parent
-                  text: previewPane.activeEntry ? previewPane.activeEntry.fullText : ""
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.title
-                  wrapMode: Text.WrapAnywhere
+                  contentWidth: width
+                  contentHeight: previewText.implicitHeight
                   clip: true
-                  verticalAlignment: Text.AlignTop
+                  boundsBehavior: Flickable.StopAtBounds
+                  flickableDirection: Flickable.VerticalFlick
+
+                  Text {
+                    id: previewText
+                    width: previewFlick.width
+                    text: previewPane.activeEntry ? previewPane.activeEntry.fullText : ""
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.title
+                    wrapMode: Text.WrapAnywhere
+                    verticalAlignment: Text.AlignTop
+                  }
+
+                  Connections {
+                    target: previewPane
+                    function onActiveEntryChanged() { previewFlick.contentY = 0 }
+                  }
                 }
 
                 Image {
@@ -663,6 +770,69 @@ Item {
               font.pixelSize: Style.font.title
               horizontalAlignment: Text.AlignHCenter
               width: parent.width
+            }
+          }
+        }
+
+        // ---- footer: keycap hints ----
+        // Net-new for this shell (no sibling popup has a chip footer yet),
+        // but the mock this was signed off against asked for it. Each row
+        // action the keyCatcher handles, spelled out with a bordered cap
+        // reusing the same idle fill/border tokens as the search box.
+        // The Item keeps its height reserved even when the row itself is
+        // hidden (empty list) so the body-height maths above stays a
+        // constant.
+        Item {
+          width: parent.width
+          height: root.footerRowHeight
+
+          Row {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(12)
+            visible: displayModel.count > 0
+
+            Repeater {
+              model: [
+                { k: "↑↓",        label: "move" },
+                { k: "Enter",     label: "copy" },
+                { k: "Alt+Enter", label: "open" },
+                { k: "Del",       label: "delete" },
+                { k: "Shift+Del", label: "clear" }
+              ]
+
+              delegate: Row {
+                id: hintChip
+                required property var modelData
+                spacing: Style.space(5)
+
+                Rectangle {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: capText.implicitWidth + Style.space(6)
+                  height: capText.implicitHeight + Style.space(3)
+                  radius: Style.space(3)
+                  color: Style.normalFill
+                  border.width: 1
+                  border.color: Style.normalBorderColor
+
+                  Text {
+                    id: capText
+                    anchors.centerIn: parent
+                    text: hintChip.modelData.k
+                    color: Qt.darker(root.foreground, 1.3)
+                    font.family: root.fontFamily
+                    font.pixelSize: root.footerCapFontSize
+                  }
+                }
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: hintChip.modelData.label
+                  color: Qt.darker(root.foreground, 1.45)
+                  font.family: root.fontFamily
+                  font.pixelSize: root.footerCapFontSize
+                }
+              }
             }
           }
         }
